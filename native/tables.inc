@@ -123,8 +123,8 @@ void layoutMedia(Block &block, const Conversations::Media &m, int width) {
         line.w = std::max(48, int(w * k));
         line.h = std::max(32, int(h * k));
     } else {
-        line.w = std::min(width, 380);
-        line.h = 46;
+        line.w = std::min(width, 460);
+        line.h = 48;
     }
     line.height = line.h + 12;
     block.lines.push_back(std::move(line));

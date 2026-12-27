@@ -24,7 +24,7 @@ def ring(x,y,r):a.arc(x,y,r,0,6.284);a.stroke()
 def box(x,y,w,h,k=1.5):
  for i,(u,v) in enumerate([(x+w-k,y+k),(x+w-k,y+h-k),(x+k,y+h-k),(x+k,y+k)]):a.arc(u,v,k,(i-1)*m.pi/2,i*m.pi/2)
  a.close_path();a.stroke()
-for name in 'home chat study tasks project book cube arrow next panel search close check spark code clock plus up mic speaker stop trash expand rotate play copy globe eye file folder panel-right'.split():
+for name in 'home chat study tasks project book cube arrow next panel search close check spark code clock plus up mic speaker stop trash expand rotate play copy globe eye file folder panel-right download window'.split():
  for suf,tint in [('', 'a0abbc'),('a','66efd2'),('b','0c2628')]:
   start(24,24,3);color(tint);a.set_line_width(1.75)
   if name=='home':
@@ -61,6 +61,8 @@ for name in 'home chat study tasks project book cube arrow next panel search clo
   if name=='copy':box(8,8,12,12,2.5);line((16,8),(16,4),(4,4),(4,16),(8,16))
   if name=='globe':ring(12,12,9);line((3,12),(21,12));a.save();a.translate(12,12);a.scale(.45,1);a.arc(0,0,9,0,6.284);a.restore();a.stroke()
   if name=='panel-right':box(2,4,20,16,3);line((15,4),(15,20))
+  if name=='download':line((12,3),(12,15));line((7,10.5),(12,15.5),(17,10.5));line((4,16),(4,20.5),(20,20.5),(20,16))
+  if name=='window':box(3,4,18,16,2.5);line((3,9),(21,9));dot(6,6.6,.9);dot(9,6.6,.9)
   if name=='eye':a.move_to(2,12);a.curve_to(6,4.5,18,4.5,22,12);a.curve_to(18,19.5,6,19.5,2,12);a.close_path();a.stroke();ring(12,12,3)
   if name=='file':line((13,3),(5,3),(5,21),(19,21),(19,9),(13,3),(13,9),(19,9));line((9,13),(15,13));line((9,17),(15,17))
   if name=='folder':line((3,18),(3,5),(10,5),(12,8),(21,8),(21,19),(3,19),(3,18))

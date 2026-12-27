@@ -106,6 +106,29 @@ void playBadge(int cx, int cy, bool hot) {
     for (int k = 0; k < 16; ++k)
         rect({cx - 6 + k, cy - 9 + k * 9 / 16, 1, 18 - k * 18 / 16}, fg);
 }
+// Preview and download, side by side. Returns the space they take.
+int fileButtons(const string &id, const string &view, int right, int cy, Box clip, bool labels) {
+    const bool shows = view != "none";
+    int x = right;
+    auto button = [&](std::vector<string> &list, int base, const char *art, const char *label, const char *hint) {
+        list.push_back(id);
+        const int action = base + int(list.size()) - 1, w = labels ? measure(label, 12) + 40 : 28;
+        x -= w;
+        Box b{x, cy - 14, w, 28};
+        bool over = hit(overlap(b, clip), action);
+        surface(b, 14, Glass::Clear, over, pressed == action);
+        icon(art, b.x + (labels ? 11 : 7), cy - 7, 14, over ? fg : ice);
+        if (labels)
+            text(label, b.x + 30, cy, 12, over ? fg : ice);
+        if (over)
+            panelHint = hint;
+        x -= 5;
+    };
+    button(hitSave, FileSave, "download", "Download", "Download a copy");
+    if (shows)
+        button(hitPreview, FilePreview, view == "app" ? "play" : "eye", view == "app" ? "Run" : "Preview", view == "app" ? "Run it here, isolated from your files" : "Preview it here");
+    return right - x;
+}
 void drawMedia(const Conversations::Media &m, Box b, Box clip) {
     if (m.model)
         return drawModel(m, b, clip);
@@ -125,13 +148,19 @@ void drawMedia(const Conversations::Media &m, Box b, Box clip) {
                 playBadge(b.x + b.w / 2, b.y + b.h / 2, over);
         } else
             text(fit("Loading  " + m.name, b.w - 20, 12), b.x + b.w / 2, b.y + b.h / 2, 12, dim, 0, 2);
+        if (over && !m.id.empty() && b.w >= 90 && b.h >= 44) { // Clicking the picture still opens it.
+            rect({b.x + b.w - 39, b.y + 7, 32, 32}, 0x0b0d18, 16, 215);
+            fileButtons(m.id, "none", b.x + b.w - 9, b.y + 23, clip, false);
+        }
         return;
     }
     surface(b, 12, Glass::Clear, over);
-    icon(m.doc ? "file" : "book", b.x + 13, b.y + 14, 18, ice);
-    string size = m.size ? bytes(m.size) : "";
-    text(fit(m.name, b.w - 150, 14), b.x + 42, b.y + b.h / 2, 14, fg);
-    text(over ? m.doc ? "Open" : "Save" : size, b.x + b.w - 14, b.y + b.h / 2, 12, over ? fg : dim, 0, 1);
+    icon(m.app ? "window" : m.doc ? "file" : "book", b.x + 13, b.y + 14, 18, ice);
+    const int used = m.id.empty() || m.id.starts_with("file:") ? 14 : fileButtons(m.id, m.app ? "app" : m.doc ? "md" : "none", b.x + b.w - 9, b.y + b.h / 2, clip, true);
+    const string size = m.size ? bytes(m.size) : "";
+    const int room = b.w - 52 - used;
+    text(fit(m.name, room, 13, true), b.x + 42, b.y + (size.empty() ? b.h / 2 : 15), 13, fg, true);
+    text(fit(size, room, 11), b.x + 42, b.y + 32, 11, dim);
 }
 const Conversations::Media *findMedia(const string &id) const {
     for (auto &m : chat.messages)
@@ -458,7 +487,7 @@ bool extraAction(int a) {
             if (m->doc)
                 showDoc(m->id, m->name);
             else if (!showsPicture(*m))
-                chat.request({{"op", "save"}, {"key", chat.key}, {"id", m->id}});
+                chat.save(m->id);
             else {
                 chat.mediaOpen.push_back(m->id);
                 chat.fetchMedia(m->id);

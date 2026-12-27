@@ -42,8 +42,9 @@ try {
   const png = await readFile(events.findLast(e => e.path?.endsWith('.png')).path);
   assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [750, 600]);
   assert.equal(await host.evaluate('getComputedStyle(document.body).backgroundColor'), 'rgb(1, 2, 3)');
+  await sleep(700); // Loading may still paint once more after the first picture.
   const count = events.length;
-  await sleep(900);
+  await sleep(1500);
   assert.ok(events.length - count <= 1, 'a resting page must not keep sending pictures');
   for (const kind of ['down', 'up']) await host.input({kind, x: 20, y: 20, button: 1});
   assert.equal(await host.evaluate('b.textContent'), 'hit');

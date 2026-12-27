@@ -11,7 +11,7 @@ SDL_Texture *pageTexture = nullptr;
 bool pageFocus = false, pageFocusSent = false, pagePaused = false;
 int pageHeld = 0, sentW = 0, sentH = 0;
 float sentScale = 0, moveX = -1, moveY = -1;
-Uint64 pageMoved = 0, sizeChanged = 0;
+Uint64 pageMoved = 0, sizeChanged = 0, savedAt = 0;
 
 int panelWidth(int room) const {
     if (chat.key.empty() || panelMode == 2)
@@ -22,9 +22,9 @@ int panelWidth(int room) const {
     return doc ? std::clamp(int(room * docShare), 340, std::max(340, room - 414)) : 320;
 }
 bool pageShown() const {
-    return s.page == 1 && !s.modal && panelMode != 2 && panelDoc && chat.doc.open && chat.doc.view == "html" && !chat.key.empty();
+    return s.page == 1 && !s.modal && panelMode != 2 && panelDoc && chat.doc.open && chat.doc.live() && !chat.key.empty();
 }
-void showDoc(const string &id, const string &name, bool source = false, bool net = false) {
+void showDoc(const string &id, const string &name, bool source = false, bool net = false, bool natural = false, bool reads = false) {
     if (pageTexture)
         SDL_DestroyTexture(pageTexture);
     pageTexture = nullptr;
@@ -36,7 +36,7 @@ void showDoc(const string &id, const string &name, bool source = false, bool net
         panelMode = 0;
     sentW = sentH = 0;
     docMedia = {};
-    chat.openDoc(id, name, source, net);
+    chat.openDoc(id, name, source, net, natural, reads);
 }
 bool roundTool(int x, int y, int action, const char *art, const char *hint, bool on = false, bool enabled = true) {
     Box b{x, y, 30, 30};
@@ -160,12 +160,13 @@ void detailsView(Box b) {
                         surface(row, 12, here ? Glass::Selected : Glass::Clear, over, pressed == action);
                     if (over)
                         panelHint = f.path;
-                    icon(f.view == "model" ? "cube" : f.view == "html" ? "globe" : f.view == "text" ? "code" : "file", x, y + 12, 18, ice);
-                    text(fit(f.name, w - 32, 13, true), x + 28, y + 13, 13, fg, true);
+                    const int tools = fileButtons(f.id, f.view, x + w + 6, y + 21, b, false) - 2;
+                    icon(f.view == "app" ? "window" : f.view == "model" ? "cube" : f.view == "html" ? "globe" : f.view == "text" ? "code" : "file", x, y + 12, 18, ice);
+                    text(fit(f.name, w - 28 - tools, 13, true), x + 28, y + 13, 13, fg, true);
                     string what = f.kind == "moved" ? "Moved from " : f.kind == "modified" ? "Edited  ·  " : f.kind == "read" ? "Read  ·  " : "";
                     text(what, x + 28, y + 31, 11, f.kind == "moved" ? accent : dim);
                     int left = x + 28 + measure(what, 11);
-                    text(fitEnd(f.kind == "moved" ? folderOf(f.from) == folderOf(f.path) ? f.from.substr(f.from.rfind('/') + 1) : folderOf(f.from) + f.from.substr(f.from.rfind('/')) : folderOf(f.path), x + w - left, 11), left, y + 31, 11, dim);
+                    text(fitEnd(f.kind == "moved" ? folderOf(f.from) == folderOf(f.path) ? f.from.substr(f.from.rfind('/') + 1) : folderOf(f.from) + f.from.substr(f.from.rfind('/')) : folderOf(f.path), std::max(20, x + w - tools - left), 11), left, y + 31, 11, dim);
                 }
                 y += 44;
             }
@@ -279,21 +280,44 @@ void docView(Box b) {
         text(fit(a, b.w - 30, 15), cx, cy - 10, 15, fg, 0, 2);
         text(fit(c, b.w - 30, 12), cx, cy + 14, 12, dim, 0, 2);
     };
-    if (!d.error.empty())
-        return message(d.error, d.name);
-    if (d.view == "html") {
+    if (!d.error.empty()) {
+        if (d.log.empty())
+            return message(d.error, d.name);
+        // What the program printed usually explains why it stopped.
+        text(fit(d.error, b.w - 30, 15), b.x + 18, b.y + 22, 15, fg);
+        const float cell = glyph('0', 11, 3).advance;
+        const size_t columns = std::max(12, int((b.w - 52) / cell));
+        std::vector<string> lines;
+        for (size_t at = 0; at < d.log.size();) {
+            size_t end = std::min(d.log.find('\n', at), d.log.size());
+            const char *p = d.log.c_str() + at, *stop = d.log.c_str() + end;
+            do {
+                const char *from = p;
+                for (size_t c = 0; c < columns && p < stop; ++c)
+                    SDL_StepUTF8(&p, nullptr);
+                lines.emplace_back(from, std::min(p, stop));
+            } while (p < stop);
+            at = end + 1;
+        }
+        const int shown = std::max(1, (b.h - 64) / 16), last = lines.size();
+        rect({b.x + 12, b.y + 42, b.w - 24, std::min(last, shown) * 16 + 14}, 0x05060f, 6, 160);
+        for (int i = std::max(0, last - shown), y = b.y + 57; i < last; ++i, y += 16)
+            text(lines[i], b.x + 22, y, 11, dim, 3);
+        return;
+    }
+    if (d.live()) {
         chat.docW = b.w;
         chat.docH = b.h;
         chat.docScale = scale;
         pageBox = b;
-        rect(b, 0xffffff, 0, pageTexture ? 255 : 14);
+        rect(b, d.view == "app" ? 0x11131f : 0xffffff, 0, pageTexture ? 255 : 14);
         if (pageTexture) {
             const bool exact = std::abs(pageTexture->w - pixels(b.w)) <= 2 && std::abs(pageTexture->h - pixels(b.h)) <= 2;
             auto dst = exact ? snapped(b.x, b.y, pageTexture->w, pageTexture->h) : snapped(b.x, b.y, pixels(b.w), pixels(b.h));
             SDL_RenderTexture(r, pageTexture, nullptr, &dst);
         } else {
             spinner(cx, cy - 12);
-            text("Opening page…", cx, cy + 14, 12, dim, 0, 2);
+            text(d.view == "html" ? "Opening page…" : d.slow ? "Running, but it has not opened a window yet." : "Starting the program…", cx, cy + 14, 12, dim, 0, 2);
         }
         if (pageFocus)
             for (Box edge : {Box{b.x, b.y, b.w, 1}, Box{b.x, b.y + b.h - 1, b.w, 1}, Box{b.x, b.y, 1, b.h}, Box{b.x + b.w - 1, b.y, 1, b.h}})
@@ -385,7 +409,9 @@ void sidePanel(Box b) {
     if (doc) {
         int tx = b.x + b.w - 42;
         const int ty = b.y + 59;
-        const bool preview = d.view == "html" || d.view == "md", readable = d.view == "md" || d.view == "text";
+        const bool preview = d.live() || d.view == "md", readable = d.view == "md" || d.view == "text";
+        roundTool(tx, ty, DocSave, "download", "Download a copy");
+        tx -= 34;
         if (!d.path.empty() && (d.html || d.md || d.view == "image")) {
             roundTool(tx, ty, DocOpen, "expand", "Open in the default app");
             tx -= 34;
@@ -397,10 +423,21 @@ void sidePanel(Box b) {
         if (d.view == "html") {
             roundTool(tx, ty, DocNet, "globe", d.net ? "Internet allowed for this page. Click to block" : "Allow internet for this page", d.net);
             tx -= 34;
-            roundTool(tx, ty, DocReload, "rotate", "Reload");
+        }
+        if (d.view == "app" && !d.path.empty()) {
+            roundTool(tx, ty, DocReads, "folder", d.reads ? "It can read your files. Click to hide them" : "Let it read your files (never change them)", d.reads);
             tx -= 34;
         }
-        if (d.html || d.md) {
+        if (d.view == "app") {
+            roundTool(tx, ty, DocNatural, "window", d.natural ? "Its own size. Click to fill the panel" : "Fills the panel. Click for its own size", d.natural);
+            tx -= 34;
+        }
+        if (d.live()) {
+            roundTool(tx, ty, DocReload, "rotate", d.view == "app" ? "Start again" : "Reload");
+            tx -= 34;
+        }
+        const bool binary = d.app && d.name.find('.') == string::npos;
+        if (d.html || d.md || (d.app && !binary)) {
             roundTool(tx, ty, DocSource, preview ? "code" : "eye", preview ? "Show the source" : "Show the preview");
             tx -= 34;
         }
@@ -425,7 +462,11 @@ void sidePanel(Box b) {
             Box link{b.x + 12, cy - 12, b.w - 24, 24};
             bool over = hit(link, DocLink);
             text(fit("Open link:  " + d.link, b.w - 36, 12), b.x + 18, cy, 12, over ? fg : accent);
-        } else if (d.view == "html")
+        } else if (SDL_GetTicks() - savedAt < 6000 && savedAt)
+            text(fitEnd(chat.notice, b.w - 36, 12), b.x + 18, cy, 12, ice);
+        else if (d.view == "app")
+            text(fit(pageFocus ? "Keyboard goes to the program. Esc returns to the app." : d.reads ? "Can read your files. No internet, changes are not saved" : "Isolated: no internet, changes are not saved", b.w - 36, 12), b.x + 18, cy, 12, dim);
+        else if (d.view == "html")
             text(fit(d.offline && !d.net ? "This page wants the internet. Use the globe to allow it."
                      : pageFocus         ? "Keyboard goes to the page. Esc returns to the app."
                      : d.net             ? "Internet allowed"
@@ -439,6 +480,11 @@ void sidePanel(Box b) {
             rect({b.x - 8, b.y + b.h / 2 - 24, 3, 48}, ice, 1, 190);
     } else
         gripBox = {};
+}
+void saveFile(const string &id) {
+    chat.save(id);
+    savedAt = SDL_GetTicks();
+    chat.notice = "Saving…";
 }
 bool panelAction(int a) {
     auto &d = chat.doc;
@@ -468,7 +514,23 @@ bool panelAction(int a) {
     } else if (a == DocNet) {
         showDoc(d.id, d.name, false, !d.net);
     } else if (a == DocReload) {
-        showDoc(d.id, d.name, false, d.net);
+        showDoc(d.id, d.name, false, d.net, d.natural, d.reads);
+    } else if (a == DocNatural) {
+        showDoc(d.id, d.name, false, false, !d.natural, d.reads);
+    } else if (a == DocReads) {
+        showDoc(d.id, d.name, false, false, d.natural, !d.reads);
+    } else if (a == DocSave) {
+        saveFile(d.id);
+    } else if (a >= FileSave) {
+        saveFile(pressedKey);
+    } else if (a >= FilePreview) {
+        string name;
+        for (auto &f : chat.details.files)
+            if (f.id == pressedKey)
+                name = f.name;
+        if (auto m = findMedia(pressedKey); m && name.empty())
+            name = m->name;
+        showDoc(pressedKey, name);
     } else if (a == DocOpen) {
         if (!d.path.empty() && !openFile(d.path))
             chat.notice = "Could not open the default app.";
@@ -482,7 +544,10 @@ bool panelAction(int a) {
     } else if (a >= PanelFile) {
         for (auto &f : chat.details.files)
             if (f.id == pressedKey) {
-                showDoc(f.id, f.name);
+                if (f.view == "none") // Nothing to show: offer the file instead of an empty panel.
+                    saveFile(f.id);
+                else
+                    showDoc(f.id, f.name);
                 break;
             }
     } else
@@ -507,6 +572,7 @@ bool pageKey(const SDL_KeyboardEvent &k, bool down) {
         int vk;
     };
     static constexpr Named named[] = {
+        {SDLK_LALT, "Alt", 18}, {SDLK_INSERT, "Insert", 45},
         {SDLK_RETURN, "Enter", 13}, {SDLK_KP_ENTER, "Enter", 13}, {SDLK_BACKSPACE, "Backspace", 8}, {SDLK_TAB, "Tab", 9},
         {SDLK_DELETE, "Delete", 46}, {SDLK_LEFT, "ArrowLeft", 37}, {SDLK_UP, "ArrowUp", 38}, {SDLK_RIGHT, "ArrowRight", 39},
         {SDLK_DOWN, "ArrowDown", 40}, {SDLK_HOME, "Home", 36}, {SDLK_END, "End", 35}, {SDLK_PAGEUP, "PageUp", 33},
@@ -630,7 +696,7 @@ bool pollPanel() {
     }
     if (!chat.child)
         detailsAsked = false;
-    if (!chat.doc.open || chat.doc.view != "html") {
+    if (!chat.doc.open || !chat.doc.live()) {
         if (pageTexture && !chat.doc.open) {
             SDL_DestroyTexture(pageTexture);
             pageTexture = nullptr;

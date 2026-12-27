@@ -17,6 +17,14 @@ find_package(PkgConfig REQUIRED)
 pkg_check_modules(PICTURES REQUIRED IMPORTED_TARGET libturbojpeg libwebp)
 target_link_libraries(native_ui PRIVATE Freetype::Freetype nlohmann_json::nlohmann_json PkgConfig::PICTURES)
 
+# Shows other desktop apps in the side panel. Optional: without these libraries only that preview is missing.
+pkg_check_modules(APP_VIEW IMPORTED_TARGET x11 xtst xdamage xrandr)
+if(APP_VIEW_FOUND)
+  add_executable(app_view native/app_view.cpp)
+  target_link_libraries(app_view PRIVATE PkgConfig::APP_VIEW)
+  target_compile_options(app_view PRIVATE -Wall -Wextra)
+endif()
+
 option(BUILD_REFERENCE "Include the RmlUi comparison demo" ON)
 if(BUILD_REFERENCE)
   set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)

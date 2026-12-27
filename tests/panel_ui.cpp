@@ -19,6 +19,33 @@ int main() {
     put("card.json", R"({"markdown":"Writing the **final check**.","steps":[{"step":"Write the guide","status":"completed"},{"step":"Move the old notes to the archive","status":"completed"},{"step":"Render the wave demo and confirm that it opens in the preview","status":"in_progress"},{"step":"Share the result","status":"pending"}]})");
     put("demo.html", R"(<!doctype html><meta charset=utf-8><title>Wave</title><style>html{background:#0d1024;color:#e8ecff;font:16px sans-serif}body{margin:0;padding:24px;height:1500px}button{font:inherit;padding:12px 20px;border:0;border-radius:10px;background:#7df;position:absolute;left:24px;top:90px;width:160px;height:48px}input{position:absolute;left:24px;top:160px;width:200px;height:36px;font:inherit}canvas{position:absolute;left:24px;top:220px}</style>
 <h1 style="margin:0">Wave demo</h1><button onclick="document.documentElement.style.background='#0a0';this.textContent='Clicked'">Click me</button><input oninput="if(this.value=='Olá 1')document.documentElement.style.background='#00a'"><canvas id=c width=420 height=200></canvas><script>const x=c.getContext('2d');x.strokeStyle='#7df';x.lineWidth=3;x.beginPath();for(let i=0;i<420;i++)x.lineTo(i,100+60*Math.sin(i/30));x.stroke()</script>)");
+    put("wave_app.py", R"(import sys
+from PySide6.QtCore import Qt, QPointF
+from PySide6.QtGui import QPainter, QPen, QColor, QPolygonF
+from PySide6.QtWidgets import *
+from math import sin
+class Wave(QWidget):
+    k = 1.0
+    def paintEvent(self, _):
+        p = QPainter(self); p.setRenderHint(QPainter.Antialiasing); p.fillRect(self.rect(), QColor('#0d1024')); p.setPen(QPen(QColor('#7df'), 3))
+        p.drawPolyline(QPolygonF([QPointF(x, self.height() / 2 + 60 * sin(x / 40 * self.k)) for x in range(self.width())]))
+app = QApplication(sys.argv); app.setStyle('Fusion')
+w = QMainWindow(); w.setWindowTitle('Wave studio'); c = QWidget(); w.setCentralWidget(c); l = QVBoxLayout(c)
+m = w.menuBar().addMenu('File'); m.addAction('Quit', lambda: (print('Traceback: example of a long message that explains what went wrong here', file=sys.stderr), sys.exit(2)))
+wave = Wave(); l.addWidget(wave, 1); row = QHBoxLayout(); l.addLayout(row)
+s = QSlider(Qt.Horizontal); s.setRange(5, 40); s.setValue(10); row.addWidget(QLabel('Frequency')); row.addWidget(s)
+def change(v): wave.k = v / 10; wave.update()
+s.valueChanged.connect(change)
+e = QLineEdit(); e.setPlaceholderText('Title'); l.addWidget(e)
+b = QPushButton('Paint it green'); l.addWidget(b); b.setMinimumHeight(40)
+b.clicked.connect(lambda: b.setStyleSheet('background:#00a000'))
+e.textChanged.connect(lambda t: t == 'Olá' and b.setStyleSheet('background:#0000b0'))
+w.resize(640, 480); w.show(); app.exec()
+)");
+    fs::create_directories(dir / "config");
+    fs::create_directories(dir / "saved");
+    put("config/user-dirs.dirs", "XDG_DOWNLOAD_DIR=\"" + (dir / "saved").string() + "\"\n");
+    SDL_setenv_unsafe("XDG_CONFIG_HOME", (dir / "config").c_str(), 1);
     SDL_setenv_unsafe("CLANKER_TEST_DIR", dir.c_str(), 1);
     assert(SDL_Init(SDL_INIT_VIDEO));
     auto w = SDL_CreateWindow("Panel check", 1876, 998, SDL_WINDOW_HIDDEN | SDL_WINDOW_VULKAN);
@@ -116,7 +143,7 @@ int main() {
     draw();
     wait("list", [&] { return chat.online && !chat.rows.empty(); });
     chat.open(chat.rows[0].key);
-    wait("details", [&] { return chat.details.ready && chat.details.files.size() == 4; });
+    wait("details", [&] { return chat.details.ready && chat.details.files.size() == 5; });
     assert(chat.details.steps.size() == 4 && chat.details.files[0].kind == "moved" && chat.details.files[0].from.ends_with("notes.txt"));
     assert(view->panelBox.w == 320 && view->rosterBox.w > 0 && view->recentSteps().size() == 3);
     draw("details");
@@ -124,7 +151,21 @@ int main() {
     assert(view->openActivity.size() == 1);
     draw("activity");
     // Two document cards in the reply, one each.
-    assert(std::count_if(view->blocks.back().lines.begin(), view->blocks.back().lines.end(), [](auto &l) { return l.kind == Native::RichLine::Media; }) == 2);
+    assert(std::count_if(view->blocks.back().lines.begin(), view->blocks.back().lines.end(), [](auto &l) { return l.kind == Native::RichLine::Media; }) == 3);
+    // Every file offers a download, and a preview when there is something to show.
+    assert(view->hitSave.size() == 8 && view->hitPreview.size() == 8);
+    auto by = [&](std::vector<string> &list, int base, const string &name) {
+        for (size_t i = 0; i < list.size(); ++i)
+            if (list[i].ends_with("/" + name)) return click(base + int(i));
+        fprintf(stderr, "No button for %s\n", name.c_str());
+        abort();
+    };
+    for (auto name : {"guide.md", "guide (1).md"}) {
+        by(view->hitSave, Native::FileSave, "guide.md");
+        wait("download", [&] { return chat.notice.ends_with(string("/saved/") + name); });
+        assert(fs::file_size(dir / "saved" / name) == fs::file_size(dir / "guide.md"));
+    }
+    assert(!chat.doc.open);
     // Markdown opens from its card in the chat.
     for (size_t i = 0; i < view->hitMedia.size(); ++i)
         if (view->hitMedia[i].ends_with("guide.md")) {
@@ -195,6 +236,46 @@ int main() {
     s.act(Close);
     settle(300);
     assert(!view->pagePaused);
+    // A Qt program, isolated, in the same panel.
+    click(Native::DocClose);
+    settle(100);
+    by(view->hitPreview, Native::FilePreview, "wave_app.py");
+    wait("program", [&] { return chat.doc.view == "app" && view->pageTexture && chat.doc.title == "Wave studio"; });
+    wait("program size", [&] { return std::abs(view->pageTexture->w - view->pixels(view->pageBox.w)) <= 1; });
+    settle(500);
+    draw("program");
+    const int bw = view->pageBox.w, bh = view->pageBox.h;
+    press(view->pageBox.x + bw / 2, view->pageBox.y + bh - 28);
+    wait("button in program", [&] { auto c = pixel(30, bh - 20); return c[1] > c[0] + 80 && c[1] > c[2] + 80; });
+    press(view->pageBox.x + bw / 2, view->pageBox.y + bh - 62);
+    for (auto part : {"O", "l", "á"}) {
+        SDL_Event e{};
+        e.type = SDL_EVENT_TEXT_INPUT;
+        e.text.text = part;
+        view->event(e);
+    }
+    wait("typing in program", [&] { auto c = pixel(30, bh - 20); return c[2] > c[0] + 80 && c[2] > c[1] + 80; });
+    draw("program-used");
+    assert(view->dismiss() && !view->pageFocus);
+    click(Native::DocNatural);
+    wait("own size", [&] { return chat.doc.natural && view->pageTexture && view->pageTexture->w >= 640; });
+    click(Native::DocSource);
+    wait("program source", [&] { return chat.doc.view == "text" && chat.doc.app; });
+    click(Native::DocSource);
+    wait("program again", [&] { return chat.doc.view == "app" && view->pageTexture && !chat.doc.title.empty(); });
+    settle(500);
+    // The program's own menu opens and closes it. Its message stays readable.
+    press(view->pageBox.x + 14, view->pageBox.y + 10);
+    settle(400);
+    draw("program-menu");
+    press(view->pageBox.x + 24, view->pageBox.y + 34);
+    wait("program ended", [&] { return !chat.doc.error.empty(); });
+    assert(chat.doc.log.find("explains what went wrong") != string::npos);
+    draw("program-error");
+    click(Native::DocClose);
+    settle(100);
+    file("demo.html");
+    wait("page again", [&] { return view->pageTexture != nullptr; });
     // Smaller windows: the list gives way first.
     fit(1120, 780);
     settle(300);
@@ -216,5 +297,5 @@ int main() {
     releaseModelDevice();
     SDL_DestroyWindow(w);
     SDL_Quit();
-    puts("OK: plan, files, moves, activity, Markdown, code, live HTML with mouse and keyboard, resize, narrow windows");
+    puts("OK: plan, files, moves, activity, downloads, Markdown, code, live Qt program and HTML with mouse and keyboard, resize, narrow windows");
 }

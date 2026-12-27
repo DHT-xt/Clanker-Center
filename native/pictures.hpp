@@ -38,6 +38,16 @@ inline SDL_Surface *decodePicture(const Uint8 *data, size_t size) {
     auto sane = [](int w, int h) { return w > 0 && h > 0 && w <= 16384 && h <= 16384 && Sint64(w) * h <= 50000000; };
     SDL_Surface *out = nullptr;
     int w = 0, h = 0;
+    if (size > 16 && !memcmp(data, "CLKRAW1", 8)) { // Lossless frames from app_view.
+        Uint32 dim[2];
+        memcpy(dim, data + 8, 8);
+        if (dim[0] <= 16384 && dim[1] <= 16384 && sane(int(dim[0]), int(dim[1])) && size == 16 + size_t(dim[0]) * dim[1] * 4)
+            if (auto raw = SDL_CreateSurfaceFrom(int(dim[0]), int(dim[1]), SDL_PIXELFORMAT_BGRX32, const_cast<Uint8 *>(data) + 16, int(dim[0]) * 4)) {
+                out = SDL_ConvertSurface(raw, SDL_PIXELFORMAT_RGBA32);
+                SDL_DestroySurface(raw);
+            }
+        return out;
+    }
     if (size > 24 && !memcmp(data, "\x89PNG\r\n\x1a\n", 8)) {
         auto be = [&](int at) { return int(data[at] << 24 | data[at + 1] << 16 | data[at + 2] << 8 | data[at + 3]); };
         if (sane(be(16), be(20)))

@@ -455,6 +455,8 @@ class Native : public UI {
         hitSteps.clear();
         hitFilesTouched.clear();
         hitActivity.clear();
+        hitPreview.clear();
+        hitSave.clear();
         panelHint.clear();
         modelsMoving = false;
         hoverLink.clear();

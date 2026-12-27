@@ -1,7 +1,7 @@
 // A private stdio adapter, not a server. Authentication and the WebSocket stay in OpenClaw's SDK.
 import {createHash, randomUUID} from 'node:crypto';
-import {mkdtempSync, rmSync} from 'node:fs';
-import {open, readFile, realpath, stat, writeFile} from 'node:fs/promises';
+import {constants, mkdtempSync, rmSync} from 'node:fs';
+import {copyFile, open, readFile, realpath, stat, writeFile} from 'node:fs/promises';
 import {createRequire} from 'node:module';
 import {homedir, tmpdir} from 'node:os';
 import {basename, dirname, extname, isAbsolute, join, normalize, resolve, sep} from 'node:path';
@@ -9,6 +9,7 @@ import {createInterface} from 'node:readline';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 import {execFile, execFileSync} from 'node:child_process';
 import {promisify} from 'node:util';
+import {appHost, programKind} from './app.mjs';
 import {pageHost} from './page.mjs';
 
 export async function localClient(callbacks) {
@@ -150,6 +151,17 @@ export function documentPaths(text, root = '') {
   all(`\`([^\`\\n]+${kinds})\``);
   all(`^\\s*(?:MEDIA:\\s*)?(~?/[^\\n\`*<>|]+${kinds})\\s*$`);
   all(`(?:^|[\\s"'(*])(~?/[^\\s"'\`()<>|*]+${kinds})(?![\\w/.-]*\\w)`);
+  return [...found].slice(0, 12);
+}
+// Paths written as code that may be desktop programs, such as `src/main.py` or `/data/app/build/viewer`.
+export function programPaths(text, root = '') {
+  const found = new Set();
+  for (const [, code] of text.matchAll(/`([^`\n]{2,400})`/g)) {
+    const path = code.trim().replace(/^(?:\S*\/)?python3?\s+/, '').replace(/^~(?=\/)/, homedir());
+    if (/^[a-z][\w+.-]*:|[*?$<>|;&]|^-/i.test(path) || path.includes('\0')) continue;
+    if (!/\.(pyw?|qml|ui|AppImage)$/i.test(path) && !(path.includes('/') && !/\.\w{1,8}$/.test(path) && !path.endsWith('/'))) continue;
+    if (isAbsolute(path) || root) found.add(normalize(isAbsolute(path) ? path : join(root, path)));
+  }
   return [...found].slice(0, 12);
 }
 // Files moved by a shell command. Only plain `mv` with literal names is understood; anything else is skipped.
@@ -381,19 +393,23 @@ export function bridge(client, out, files = {}) {
   let dictation = null, speech = 0, converting = Promise.resolve();
   const modelFacts = new Map();
   // Side panel: the plan, files this conversation touched, and one open document.
-  const page = files.page?.(m => page && out(m)), roots = new Map(), listed = new Map();
+  const page = files.page?.(m => page && out(m)), app = files.app?.(m => app && out(m)), roots = new Map(), listed = new Map();
   let details = false, detailsTimer, mentioned = new Map(), moved = new Map(), doc = null, docTurn = 0;
   function rootOf(key) {
     if (!roots.has(key))
       roots.set(key, call('sessions.files.list', {sessionKey: key}).then(r => string(r.root), () => (roots.delete(key), '')));
     return roots.get(key);
   }
+  const viewOf = async (path, name) => {
+    const kind = documentKind(name);
+    return ['text', 'none'].includes(kind) && await programKind(path) ? 'app' : kind;
+  };
   const entry = async (path, more) => {
     const info = await stat(path).catch(() => null);
     if (!info?.isFile()) return null;
     const id = 'local:' + path, name = basename(path);
     listed.set(id, path);
-    return {id, name, path, size: info.size, view: documentKind(name), at: info.mtimeMs, ...more};
+    return {id, name, path, size: info.size, view: await viewOf(path, name), at: info.mtimeMs, ...more};
   };
   async function sendDetails() {
     const key = selected, rev = generation;
@@ -480,6 +496,7 @@ export function bridge(client, out, files = {}) {
     clearInterval(doc?.timer);
     doc = null;
     page?.close();
+    app?.close();
   }
   async function openDoc(m) {
     const id = string(m.id), item = known.get(id);
@@ -488,16 +505,16 @@ export function bridge(client, out, files = {}) {
     const turn = docTurn, local = id.startsWith('local:');
     const path = local ? id.slice(6) : await load(id, 24 * MiB);
     if (turn !== docTurn) return;
-    const name = item?.name || basename(path), kind = documentKind(name), source = !!m.source || kind === 'text';
-    const mine = doc = {id, path, kind, mtime: 0};
+    const name = item?.name || basename(path), kind = await viewOf(path, name), source = !!m.source || kind === 'text';
+    if (turn !== docTurn) return;
+    const live = {html: page, app}[kind], mine = doc = {id, path, kind, mtime: 0, live};
     const send = async () => {
       const head = {type: 'doc', id, name, path: local ? path : '', turn};
-      if (kind === 'html' && !source) {
+      if (live && !source) {
         mine.mtime = (await stat(path)).mtimeMs;
         if (doc !== mine) return;
-        out({...head, view: 'html', net: !!m.net});
-        if (!page) throw Error('page');
-        await page.open({path, folder: local ? dirname(path) : null, net: m.net, id: turn, w: m.w, h: m.h, scale: m.scale});
+        out({...head, view: kind, net: !!m.net});
+        await live.open({path, folder: local ? dirname(path) : null, alone: !local, net: m.net, natural: !!m.natural, reads: !!m.reads, id: turn, w: m.w, h: m.h, scale: m.scale});
         return;
       }
       if (kind === 'image' || kind === 'model' || kind === 'none') {
@@ -510,7 +527,7 @@ export function bridge(client, out, files = {}) {
       const {text, cut, mtime} = await readText(path);
       mine.mtime = mtime;
       const list = kind === 'md' && !source ? await markdownParts(text, path, local) : [];
-      if (doc === mine) out({...head, view: source ? 'text' : kind, text, cut, parts: list, html: kind === 'html', md: kind === 'md'});
+      if (doc === mine) out({...head, view: source ? 'text' : kind, text, cut, parts: list, html: kind === 'html', app: kind === 'app', md: kind === 'md'});
     };
     await send();
     if (doc !== mine || !local) return;
@@ -523,6 +540,9 @@ export function bridge(client, out, files = {}) {
         if (doc === mine && info.mtimeMs !== mine.mtime && Date.now() - info.mtimeMs > 250) {
           mine.mtime = info.mtimeMs;
           if (kind === 'html' && !source) await page.reload();
+          else if (kind === 'app' && !source) {
+            if (app.running()) await send(); // A program that was closed stays closed.
+          }
           else await send();
         }
       } catch {
@@ -682,12 +702,12 @@ export function bridge(client, out, files = {}) {
   }
   async function localFiles(text, list, root) {
     const out = [];
-    for (const path of documentPaths(text, root)) {
+    for (const path of [...documentPaths(text, root), ...programPaths(text, root)]) {
       const item = mentioned.get(path) ?? await entry(path);
-      if (!item) continue;
+      if (!item || !['md', 'html', 'app'].includes(item.view)) continue;
       mentioned.set(path, item);
       if (!list.some(p => p.media?.name === item.name))
-        out.push({media: {id: item.id, name: item.name, mime: mimeOf(path), doc: true, model: false, image: false, w: 0, h: 0, size: item.size}});
+        out.push({media: {id: item.id, name: item.name, mime: mimeOf(path), doc: true, app: item.view === 'app', model: false, image: false, w: 0, h: 0, size: item.size}});
     }
     for (const path of modelPaths(text)) {
       if (!modelFacts.has(path) || !modelFacts.get(path))
@@ -841,14 +861,23 @@ export function bridge(client, out, files = {}) {
     return target;
   }
   async function save(id) {
-    const item = known.get(id);
+    const item = known.get(id) ?? {name: basename(listed.get(id) ?? '')};
+    if (id.startsWith('local:')) {
+      const path = listed.get(id) ?? id.slice(6);
+      if (!(await stat(path)).isFile()) throw Error('file');
+      return place(basename(path), target => copyFile(path, target, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE));
+    }
     const data = id.startsWith('inbound:') ? await readFile(await inbound(id)) : await bytes(id, 128 * MiB);
-    const clean = basename(item.name.replace(/[\x00-\x1f\\/]/g, '_')).replace(/^\.+/, '') || 'attachment';
+    return place(item.name, target => writeFile(target, data, {flag: 'wx'}));
+  }
+  // Never replaces a file that is already in Downloads.
+  async function place(name, write) {
+    const clean = basename(name.replace(/[\x00-\x1f\\/]/g, '_')).replace(/^\.+/, '') || 'attachment';
     const ext = extname(clean), stem = clean.slice(0, clean.length - ext.length);
     for (let i = 0; i < 100; ++i) {
       const path = join(files.downloads(), i ? `${stem} (${i})${ext}` : clean);
       try {
-        await writeFile(path, data, {flag: 'wx'});
+        await write(path);
         return path;
       } catch (e) {
         if (e.code !== 'EEXIST') throw e;
@@ -891,8 +920,10 @@ export function bridge(client, out, files = {}) {
   }
   async function command(m) {
     const key = string(m.key), op = m.op;
-    if (op.startsWith('page-') && page) {
-      const work = {'page-ack': page.ack, 'page-input': page.input, 'page-size': page.resize, 'page-pause': m => page.pause(!!m.on), 'page-blur': page.blur, 'page-reload': page.reload}[op];
+    if (op.startsWith('page-')) {
+      const live = doc?.live;
+      if (!live) return;
+      const work = {'page-ack': live.ack, 'page-input': live.input, 'page-size': live.resize, 'page-pause': m => live.pause(!!m.on), 'page-blur': live.blur}[op];
       await Promise.resolve(work?.(m)).catch(() => {});
       return;
     }
@@ -957,7 +988,7 @@ export function bridge(client, out, files = {}) {
     if (op === 'media' || op === 'save') {
       const id = string(m.id);
       try {
-        if (!known.has(id)) throw Error('unknown');
+        if (!known.has(id) && !(op === 'save' && listed.has(id))) throw Error('unknown');
         out({type: op === 'media' ? 'media' : 'saved', id, path: await (op === 'media' ? load : save)(id)});
       } catch {
         out({type: 'media-error', id, op});
@@ -1182,15 +1213,17 @@ export async function main(connect = localClient) {
   const lines = createInterface({input: process.stdin, crlfDelay: Infinity});
   let client;
   const dir = mkdtempSync(join(process.env.XDG_RUNTIME_DIR || tmpdir(), 'clanker-center-'));
-  let web;
+  let web, desk;
   process.on('exit', () => {
     web?.close();
+    desk?.close();
     rmSync(dir, {recursive: true, force: true, maxRetries: 12, retryDelay: 40});
   });
   for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, () => process.exit(0));
   const files = {
     dir,
     page: out => web = pageHost(dir, out),
+    app: out => desk = appHost(dir, out),
     async convert(from, to) {
       const script = join(dirname(fileURLToPath(import.meta.url)), 'to_glb.py');
       await run('blender', ['-b', '--factory-startup', '--disable-autoexec', '--python-exit-code', '3', '--python', script, '--', from, to],

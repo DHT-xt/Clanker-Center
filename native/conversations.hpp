@@ -28,7 +28,7 @@ struct Conversations {
         bool image = false;
         int w = 0, h = 0;
         long long size = 0;
-        bool model = false, doc = false;
+        bool model = false, doc = false, app = false;
     };
     struct Step {
         Str id, label, detail, state;
@@ -70,7 +70,7 @@ struct Conversations {
                 auto &v = p["media"];
                 part.isMedia = true;
                 part.media = {v.at("id"), v.at("name"), v.at("mime"), v.at("image"),
-                              v.at("w"),  v.at("h"),    v.at("size"), v.value("model", false), v.value("doc", false)};
+                              v.at("w"),  v.at("h"),    v.at("size"), v.value("model", false), v.value("doc", false), v.value("app", false)};
             } else if (p.contains("tool")) {
                 auto &v = p["tool"];
                 part.isStep = true;
@@ -98,15 +98,17 @@ struct Conversations {
         int revision = 0;
     } details;
     struct Doc {
-        bool open = false, loading = false, cut = false, net = false, source = false, html = false, md = false;
+        bool open = false, loading = false, cut = false, net = false, source = false, html = false, md = false, app = false;
+        bool natural = false, reads = false, slow = false; // Keep a program's own size; no window yet.
         bool offline = false; // The page asked for something from the internet.
-        Str id, name, path, view, text, error, link, frame;
+        Str id, name, path, view, text, error, link, frame, log, title;
+        bool live() const { return view == "html" || view == "app"; }
         std::vector<Part> parts;
         int turn = -1, revision = 0;
     } doc;
     int docW = 600, docH = 600;
     float docScale = 1;
-    void openDoc(const Str &id, const Str &name, bool source = false, bool net = false) {
+    void openDoc(const Str &id, const Str &name, bool source = false, bool net = false, bool natural = false, bool reads = false) {
         if (!child)
             return;
         const bool again = doc.open && doc.id == id;
@@ -120,10 +122,13 @@ struct Conversations {
         next.net = net;
         next.html = again && doc.html;
         next.md = again && doc.md;
+        next.app = again && doc.app;
+        next.natural = natural;
+        next.reads = reads;
         next.path = again ? doc.path : "";
         next.revision = doc.revision + 1;
         doc = std::move(next);
-        tell({{"op", "doc"}, {"id", id}, {"source", source}, {"net", net}, {"w", docW}, {"h", docH}, {"scale", docScale}});
+        tell({{"op", "doc"}, {"id", id}, {"source", source}, {"net", net}, {"natural", natural}, {"reads", reads}, {"w", docW}, {"h", docH}, {"scale", docScale}});
     }
     void closeDoc() {
         if (doc.open)
@@ -242,6 +247,10 @@ struct Conversations {
         files.push_back(std::move(f));
         notice.clear();
         return true;
+    }
+    void save(const Str &id) {
+        if (!id.empty())
+            tell({{"op", "save"}, {"key", key}, {"id", id}});
     }
     void fetchMedia(const Str &id) {
         if (!id.empty() && online && !mediaPath.contains(id) && !mediaFailed.contains(id) &&
@@ -479,7 +488,10 @@ struct Conversations {
         if (type == "doc") {
             if (!doc.open || e.at("id") != doc.id)
                 return;
-            doc.loading = e.at("view") == "html";
+            doc.loading = e.at("view") == "html" || e.at("view") == "app";
+            doc.slow = false;
+            doc.log.clear();
+            doc.title.clear();
             doc.error.clear();
             doc.view = e.at("view");
             doc.name = e.at("name");
@@ -489,6 +501,7 @@ struct Conversations {
             doc.cut = e.value("cut", false);
             doc.html = doc.view == "html" || e.value("html", false);
             doc.md = e.value("md", false);
+            doc.app = doc.view == "app" || e.value("app", false);
             doc.parts = e.contains("parts") ? readParts(e["parts"]) : std::vector<Part>{};
             doc.revision++;
             return;
@@ -502,7 +515,7 @@ struct Conversations {
             return;
         }
         if (type.starts_with("page-")) {
-            const bool mine = doc.open && doc.view == "html" && e.at("job") == doc.turn;
+            const bool mine = doc.open && doc.live() && e.at("job") == doc.turn;
             if (type == "page-frame") {
                 auto path = e.at("path").get<Str>();
                 if (!mine) {
@@ -515,11 +528,22 @@ struct Conversations {
                 doc.loading = false;
             } else if (mine && type == "page-link")
                 doc.link = e.at("url");
-            else if (mine && type == "page-offline")
+            else if (mine && type == "page-title") {
+                doc.title = e.at("title");
+                doc.slow = e.value("waiting", false);
+            } else if (mine && type == "page-offline")
                 doc.offline = true;
             else if (mine && type == "page-error") {
                 doc.loading = false;
-                doc.error = e.at("reason") == "missing" ? "Install Chromium to preview HTML." : "The preview stopped. Reload to try again.";
+                auto why = e.at("reason").get<Str>();
+                doc.log = e.value("detail", Str{});
+                doc.error = why == "closed"       ? "The program closed."
+                            : why == "crashed"    ? "The program stopped with an error."
+                            : why == "no-screen"  ? "Desktop previews need Xvfb. Run tools/get-xvfb.sh once."
+                            : why == "no-sandbox" ? "Install bubblewrap to preview desktop programs."
+                            : why == "no-viewer"  ? "The desktop viewer is missing. Build the app_view target."
+                            : why == "missing" && doc.view == "html" ? "Install Chromium to preview HTML."
+                                                  : "The preview stopped. Reload to try again.";
             }
             return;
         }

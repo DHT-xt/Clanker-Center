@@ -28,6 +28,9 @@ enum {
     DocOpen,
     DocReload,
     DocLink,
+    DocSave,
+    DocNatural,
+    DocReads,
     ChatSection = 700,
     ChatRow = 1000,
     ChatLink = 2000,
@@ -42,14 +45,18 @@ enum {
     ChatHeaderMenu = 9900,
     ChatSteps = 10000,
     PanelFile = 11000,
-    PanelStep = 12000
+    PanelStep = 12000,
+    FilePreview = 13000,
+    FileSave = 14000
 };
-std::vector<string> hitKeys, hitLinks, hitMedia, hitFiles, hitDecisions, hitModels, hitTools, hitSpeech, hitSteps, hitFilesTouched, hitActivity, menuGroups;
+std::vector<string> hitKeys, hitLinks, hitMedia, hitFiles, hitDecisions, hitModels, hitTools, hitSpeech, hitSteps, hitFilesTouched, hitActivity, hitPreview, hitSave, menuGroups;
 string menuKey; // Conversation whose group menu is open.
 string hoverLink;
 // Stable identity for a dynamic target. Updates can reorder rows between press and release.
 string target(int a) const {
     auto at = [](auto &list, int i) { return i < int(list.size()) ? list[i] : string{}; };
+    if (a >= FileSave) return at(hitSave, a - FileSave);
+    if (a >= FilePreview) return at(hitPreview, a - FilePreview);
     if (a >= PanelStep) return at(hitActivity, a - PanelStep);
     if (a >= PanelFile) return at(hitFilesTouched, a - PanelFile);
     if (a >= ChatSteps) return at(hitSteps, a - ChatSteps);

@@ -4,7 +4,7 @@ import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 
-import {bridge, documentKind, documentPaths, join2, movesIn, modelPaths, mulaw, parts, readAttachments, sections, speakable, speechPieces} from '../gateway/bridge.mjs';
+import {bridge, documentKind, documentPaths, join2, movesIn, programPaths, modelPaths, mulaw, parts, readAttachments, sections, speakable, speechPieces} from '../gateway/bridge.mjs';
 
 const dir = await mkdtemp(join(tmpdir(), 'clanker-test-'));
 
@@ -288,6 +288,24 @@ assert.equal(events.at(-1).text, '# Changed');
 await command({op: 'doc-close'});
 await command({op: 'doc', id: 'local:/etc/passwd'});
 assert.deepEqual([events.at(-1).type, events.at(-1).reason], ['doc-error', 'unknown']);
+// Download copies the original, never over an existing file, and only for files that were offered.
+for (const name of ['moved (1).txt', 'moved (2).txt']) {
+  await command({op: 'save', key, id: side.files[0].id});
+  assert.deepEqual(events.at(-1), {type: 'saved', id: side.files[0].id, path: join(dir, name)});
+}
+assert.equal(await readFile(join(dir, 'moved.txt'), 'utf8'), 'moved');
+await command({op: 'save', key, id: 'local:/etc/hostname'});
+assert.equal(events.at(-1).type, 'media-error');
+// Desktop programs are recognized by what they contain, not only by their name.
+assert.deepEqual(programPaths('Run `python3 src/main.py`, `/a/build/view er`, `make -j4`, `x.cpp`, `https://a.b/c`, `ls /tmp | wc`, `/a/b/`', '/w').sort(), ['/a/build/view er', '/w/src/main.py']);
+await writeFile(join(dir, 'tool.py'), 'print(1)\n');
+await writeFile(join(dir, 'window.py'), 'from PyQt6.QtWidgets import QApplication\napp = QApplication([])\napp.exec()\n');
+modelText = 'Try `window.py` and `tool.py`.';
+await command({op: 'refresh'});
+assert.deepEqual(events.findLast(e => e.type === 'history').messages.flatMap(m => m.parts).filter(p => p.media?.doc).map(p => [p.media.name, p.media.app]), [['window.py', true]]);
+await command({op: 'doc', id: 'local:' + join(dir, 'window.py'), source: true});
+assert.deepEqual([events.at(-1).view, events.at(-1).app], ['text', true]);
+await command({op: 'doc-close'});
 await command({op: 'details', on: false});
 modelText = '';
 moveCall = null;
