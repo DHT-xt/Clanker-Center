@@ -54,7 +54,7 @@ class Glass {
                         indices[pos++] = ix;
             }
     }
-    enum Kind { Smoke, Hero, Clear, Selected, Ice, Modal };
+    enum Kind { Smoke, Hero, Clear, Selected, Ice, Modal, Well }; // Well: a field to type in
     void draw(SDL_Renderer *r, Box b, float radius, Kind kind, SDL_Texture *map, int width, int height,
               int mx, int my, bool hover = false, bool pressed = false) {
         bool hero = kind == Hero, back = kind == Smoke || kind == Modal;

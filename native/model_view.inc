@@ -206,7 +206,7 @@ void drawModel(const Conversations::Media &m, Box b, Box clip) {
         Box play{cx - 28, cy - 44, 56, 56};
         bool hot = hit(overlap(play, clip), action);
         surface(play, 28, Glass::Ice, hot, pressed == action);
-        icon("play", cx - 11, cy - 27, 22, 0x16152e);
+        icon("play", cx - 11, cy - 27, 22, ink);
         text(ext + "   ·   " + bytes(m.size) + (ext == "GLB" || ext == "GLTF" ? "" : "   ·   opens a copy through Blender"), cx,
              cy + 58, 12, dim, 0, 2);
     }

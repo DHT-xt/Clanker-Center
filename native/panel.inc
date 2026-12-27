@@ -113,9 +113,7 @@ void detailsView(Box b) {
             title("PROGRESS", total ? to_string(done) + " / " + to_string(total) : "");
             if (total) {
                 if (shown(12)) {
-                    rect({x, y, w, 5}, ice, 2, 45);
-                    if (done)
-                        rect({x, y, w * done / total, 5}, ice, 2);
+                    progress({x, y, w, 5}, float(done) / total);
                 }
                 y += 17;
             }

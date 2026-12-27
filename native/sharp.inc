@@ -151,7 +151,9 @@ void text(const string &str, float x, int cy, int sz = 14, Color c = fg, int fon
 }
 void heading(string label, int x, int y, int size) {
     // Keep body copy at full width; only display type is tracked and condensed.
-    const bool deco = !s.jupiter;
+    if (ascii())
+        return text(label, x, y, size + 1, fg, true);
+    const bool deco = !jupiter();
     const int px = deco ? size + 2 : size;
     if (deco)
         for (auto &c : label)

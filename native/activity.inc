@@ -3,6 +3,10 @@ Uint64 fixedTick = 0; // Set by tests for repeatable frames.
 Uint64 tick() const { return fixedTick ? fixedTick : SDL_GetTicks(); }
 bool working() const { return chat.active || !chat.pending.empty(); }
 void spinner(int cx, int cy) {
+    if (ascii()) {
+        auto &g = sheet(14);
+        return asciiText(string(1, "|/-\\"[tick() / 110 % 4]), cx - g.w * .5f / scale, cy, 14, .95f);
+    }
     int head = int(tick() / 90 % 8);
     for (int i = 0; i < 8; ++i) {
         float a = i * .78539816f;
@@ -24,6 +28,13 @@ template <size_t N> static float pose(const Pose (&keys)[N], float t) {
 }
 // Same silhouette and 2.4 s double snip as OpenClaw's own indicator (MIT).
 void claw(int x, int y, int size) {
+    if (ascii()) { // A small comet instead: three cells there, three back.
+        const int at = int(tick() / 130 % 8), head = at < 4 ? at : 7 - at;
+        string line = "    ";
+        for (int i = 0; i < 4; ++i)
+            line[i] = i == head ? '*' : std::abs(i - head) == 1 && (at < 4 ? i < head : i > head) ? '=' : std::abs(i - head) == 2 && (at < 4 ? i < head : i > head) ? '-' : '.';
+        return asciiText(line, x - 3, y + size / 2, 12, .95f);
+    }
     static constexpr Pose body[] = {{0, 0},    {.06f, 0}, {.10f, -4}, {.16f, 3}, {.22f, -4},
                                     {.26f, -4}, {.32f, 3}, {.42f, 0},  {1, 0}};
     static constexpr Pose jaw[] = {{0, -10},    {.06f, -10}, {.10f, -26}, {.16f, 4}, {.22f, -24},
@@ -56,7 +67,12 @@ void workingLine(int x, int cy) {
     if (chat.active && chat.since > 0)
         text("·  " + elapsed(Conversations::now() - chat.since), x + 40 + measure(label, 13), cy, 13, dim);
 }
+int cadence() const override { // Characters move in steps; only live content needs more frames.
+    return ascii() && !(s.page == 1 && (modelsMoving || (pageShown() && SDL_GetTicks() - pageMoved < 700))) ? 66 : 32;
+}
 bool animated() const override {
+    if (ascii() && !s.paused && !s.modal)
+        return true;
     if (!s.live || s.modal || s.page > 1)
         return false;
     if (s.page == 1 && pageShown() && SDL_GetTicks() - pageMoved < 700)

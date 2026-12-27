@@ -190,7 +190,7 @@ void micButton(Box b) {
     if (wait)
         spinner(b.x + 18, b.y + 18);
     else
-        icon(on ? "stop" : "mic", b.x + 9, b.y + 9, 18, on ? 0x16152e : enabled ? (hot ? fg : ice) : dim);
+        icon(on ? "stop" : "mic", b.x + 9, b.y + 9, 18, on ? ink : enabled ? (hot ? fg : ice) : dim);
 }
 void autoReadToggle(int right, int cy) {
     string label = chat.autoRead ? "Read replies aloud: on" : "Read replies aloud: off";

@@ -54,7 +54,7 @@ w.resize(640, 480); w.show(); app.exec()
     State s;
     s.live = true;
     s.page = 1;
-    s.jupiter = true;
+    s.theme = State::Jupiter;
     auto fit = [&](int pw, int ph) {
         SDL_SetWindowSize(w, pw, ph);
         SDL_SyncWindow(w);
@@ -289,7 +289,7 @@ w.resize(640, 480); w.show(); app.exec()
     assert(view->panelBox.w);
     draw("narrow-details");
     fit(1876, 998);
-    s.jupiter = false;
+    s.theme = State::Pso;
     draw("details-pso");
     assert(!has(Native::DocClose));
     view.reset();

@@ -151,7 +151,7 @@ void chatButton(Box b, int action, const string &label, bool enabled = true, boo
     surface(b, b.h / 2, primary && enabled ? Glass::Ice : Glass::Clear, over, enabled && pressed == action);
     text(label, b.x + b.w / 2, b.y + b.h / 2, 13,
          !enabled  ? dim
-         : primary ? 0x16152e
+         : primary ? ink
          : over    ? fg
                    : ice,
          true, 2);
@@ -295,7 +295,7 @@ void compose(Box b) {
     icon("plus", clip.x + 9, clip.y + 9, 18, canAttach ? (hot ? fg : ice) : dim);
     editorBox = {b.x + 46, b.y, b.w - 148, 80};
     bool over = enabled && hit(editorBox, ChatEdit);
-    surface(editorBox, 17, Glass::Clear, over || chat.focused);
+    surface(editorBox, 17, Glass::Well, over || chat.focused);
     int left = editorBox.x + 15, top = b.y + 19;
     editing = wrap(draft.text, editorBox.w - 30, 15);
     int line = 0;
@@ -542,6 +542,16 @@ bool chatInput(SDL_Event &e) {
 void activate(int a) {
     if (a >= ChatSection && target(a) != pressedKey)
         return;
+    if (a == SwitchTheme) {
+        const bool open = themeMenu;
+        closeOverlays();
+        themeMenu = !open;
+        return;
+    }
+    if (a >= Theme && a < Theme + State::Looks) {
+        closeOverlays();
+        return s.act(a);
+    }
     if (panelAction(a) || extraAction(a))
         return;
     if (a >= ChatLink) {

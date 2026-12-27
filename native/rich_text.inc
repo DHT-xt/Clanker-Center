@@ -305,7 +305,7 @@ void stepLine(const RichLine &line, int x, int y, int width) {
     SDL_Color quiet{Uint8(dim >> 16), Uint8(dim >> 8), Uint8(dim), 255};
     auto fade = [&](float k) { // Blend toward the panel, so text keeps clean edges.
         auto mix = [&](int c, int to) { return Uint32(c * k + to * (1 - k)); };
-        return mix(quiet.r, 0x1c) << 16 | mix(quiet.g, 0x1c) << 8 | mix(quiet.b, 0x34);
+        return mix(quiet.r, base >> 16) << 16 | mix(quiet.g, base >> 8 & 255) << 8 | mix(quiet.b, base & 255);
     };
     text(label, left, cy, 13, failed ? 0xe0909c : fade(running ? 1.f : .72f));
     if (!line.step.detail.empty())

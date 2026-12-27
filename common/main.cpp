@@ -38,6 +38,17 @@ int main(int argc, char **argv) try {
     printf("%s | %s / %s\n", variant, SDL_GetCurrentVideoDriver(), SDL_GetRendererName(r));
     SDL_SetRenderVSync(r, frames ? 0 : 1);
     auto ui = create(window, r, s);
+#ifndef DEMO_B
+    // Remember the chosen style. Checks and captures always start from the first one.
+    string memory;
+    if (s.live)
+        if (char *folder = SDL_GetPrefPath("Clanker", "Center")) {
+            memory = string(folder) + "style.txt";
+            SDL_free(folder);
+            s.theme = readLook(memory);
+        }
+    int saved = s.theme;
+#endif
     bool run = true;
     float scale = 1;
     auto render = [&](string file = "", int tw = 0, int th = 0) {
@@ -186,7 +197,7 @@ int main(int argc, char **argv) try {
             bool moving =
                 (s.animating() || ui->animated()) && !(SDL_GetWindowFlags(window) &
                                    (SDL_WINDOW_MINIMIZED | SDL_WINDOW_HIDDEN | SDL_WINDOW_OCCLUDED));
-            bool received = moving || s.live ? SDL_WaitEventTimeout(&e, moving ? 32 : 90) : SDL_WaitEvent(&e);
+            bool received = moving || s.live ? SDL_WaitEventTimeout(&e, moving ? ui->cadence() : 90) : SDL_WaitEvent(&e);
             Uint64 now = SDL_GetTicks();
             if (moving && s.animating())
                 s.seconds += std::min<Uint64>(now - previous, 100) / 1000.;
@@ -197,6 +208,12 @@ int main(int argc, char **argv) try {
                     dispatch(e);
                 } while (SDL_PollEvent(&e));
             bool changed = ui->poll();
+#ifndef DEMO_B
+            if (s.theme != saved && !memory.empty()) {
+                saved = s.theme;
+                writeLook(memory, saved);
+            }
+#endif
             bool typing = s.modal == Search || ui->wantsText();
             if (typing != SDL_TextInputActive(window)) {
                 if (typing) SDL_StartTextInput(window);

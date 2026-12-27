@@ -34,12 +34,26 @@ class Native : public UI {
     FT_Face face[4]{}, fallback[3]{}; // Regular, bold, display, mono; symbols and emoji
     Color dim{}, ice{}, accent{};
     string art;
+    Color ink = 0x16152e, base = 0x1c1c34; // Lettering on primary buttons; the panel behind quiet text
+    bool jupiter() const { return s.theme == State::Jupiter; }
     void setStyle() {
-        glass.deco = !s.jupiter;
-        art = s.jupiter ? "visions/jupiter/" : "visions/pso/";
-        dim = s.jupiter ? 0xd0c4db : 0xb3b9ce;
-        ice = s.jupiter ? 0x88e7e0 : 0xc5c8ff;
-        accent = s.jupiter ? 0xffb6d7 : 0xe2e2fc;
+        const bool jup = jupiter(), plain = ascii();
+        glass.deco = !jup;
+        art = jup ? "visions/jupiter/" : "visions/pso/";
+        dim = plain ? 0x9c9ca3 : jup ? 0xd0c4db : 0xb3b9ce;
+        ice = plain ? 0xe4e4e8 : jup ? 0x88e7e0 : 0xc5c8ff;
+        accent = plain ? 0xffffff : jup ? 0xffb6d7 : 0xe2e2fc;
+        ink = plain ? 0xffffff : 0x16152e;
+        base = plain ? 0x111113 : 0x1c1c34;
+    }
+    // The black theme has no tints. Warnings keep their red.
+    bool keepColor = false;
+    Color neutral(Color c) const {
+        const int red = c >> 16 & 255, green = c >> 8 & 255, blue = c & 255;
+        if (!ascii() || keepColor || red > green + 40)
+            return c;
+        const int v = (red * 3 + green * 6 + blue) / 10;
+        return Color(v << 16 | v << 8 | v);
     }
     std::map<Uint64, Glyph> glyphs;
     std::map<string, SDL_Texture *> images, sized;
@@ -51,6 +65,7 @@ class Native : public UI {
     SDL_Cursor *pointer = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_POINTER);
     void color(Color c, int a = 255) { SDL_SetRenderDrawColor(r, c >> 16, c >> 8, c, a); }
     void rect(Box b, Color c, int radius = 0, int alpha = 255) {
+        c = neutral(c);
         if (radius < 1) {
             color(c, alpha);
             SDL_FRect f{float(b.x), float(b.y), float(b.w), float(b.h)};
@@ -81,16 +96,30 @@ class Native : public UI {
         SDL_RenderGeometry(r, nullptr, vs, 81, ix, n);
     }
 #include "sharp.inc"
-    void switchButton(Box b) {
+#include "ascii.inc"
+    bool themeMenu = false;
+    int lookPage = 0;
+    void themeButton(Box b) {
         bool hot = hit(b, SwitchTheme);
-        surface(b, 20, Glass::Clear, hot, pressed == SwitchTheme);
-        int cx = b.x + 24, cy = b.y + 20;
-        for (int sign : {-1, 1}) {
-            rect({cx - 8, cy + sign * 4, 17, 2}, ice);
-            for (int i = 0; i < 5; i++)
-                rect({cx - sign * (8 - i), cy + sign * (4 + i), 2, 2}, ice);
+        surface(b, 20, themeMenu ? Glass::Selected : Glass::Clear, hot, pressed == SwitchTheme);
+        swatch(b.x + 12, b.y + 12, s.theme);
+        text(State::lookName[s.theme], b.x + 42, b.y + 20, 13, hot ? fg : ice, true);
+        for (int i = 0; i < 4; i++)
+            rect({b.x + b.w - 24 + i, b.y + 18 + i, 8 - 2 * i, 1}, ice);
+    }
+    void swatch(int x, int y, int look) {
+        const Color ground[] = {0x1b1b3f, 0x24303f, 0x0a0a0c}, mark[] = {0xc5c8ff, 0x88e7e0, 0xf4f4f6};
+        keepColor = true; // Each sample shows its own style.
+        rect({x, y, 18, 18}, 0x9a9aa8, look == State::Pso ? 4 : 9, 150);
+        rect({x + 1, y + 1, 16, 16}, ground[look], look == State::Pso ? 3 : 8);
+        if (look == State::Ascii)
+            text("*", x + 9, y + 11, 15, 0xffffff, 3, 2);
+        else {
+            rect({x + 5, y + 5, 8, 8}, mark[look], look == State::Pso ? 1 : 4);
+            if (look == State::Jupiter)
+                rect({x + 9, y + 4, 5, 5}, 0xffb6d7, 2);
         }
-        text(s.jupiter ? "Switch to PSO" : "Switch to Jupiter", b.x + 42, cy, 13, hot ? fg : ice, true);
+        keepColor = false;
     }
     bool hit(Box b, int action) {
         if (drawingBackdrop) return false;
@@ -142,6 +171,8 @@ class Native : public UI {
         return true;
     }
     void surface(Box b, int k, Glass::Kind kind, bool hot = false, bool down = false) {
+        if (ascii()) return softSurface(b, k, kind, hot && !drawingBackdrop, down && !drawingBackdrop);
+        if (kind == Glass::Well) kind = Glass::Clear;
         // Glass also reacts to pointer proximity outside the control's bounds.
         const int x = drawingBackdrop ? -1 : mx, y = drawingBackdrop ? -1 : my;
         bool hero = kind == Glass::Hero, backed = hero || kind == Glass::Smoke || kind == Glass::Modal;
@@ -157,7 +188,16 @@ class Native : public UI {
         SDL_FColor c{((tint >> 16) & 255) / 160.f, ((tint >> 8) & 255) / 171.f, (tint & 255) / 188.f, 1};
         image(key, x, y, size, size, &c);
     }
-    void divider(int x, int y, int w) { rect({x, y, w, 1}, ice, 0, 33); }
+    void divider(int x, int y, int w) {
+        if (ascii()) return asciiLine(x, y, w, .24f);
+        rect({x, y, w, 1}, ice, 0, 33);
+    }
+    void progress(Box b, float part) {
+        if (ascii()) return asciiBar(b, part);
+        rect(b, ice, b.h / 2, 47);
+        if (part > 0)
+            rect({b.x, b.y, int(b.w * part), b.h}, ice, b.h / 2);
+    }
     void roundButton(Box b, int act, string name) {
         bool over = hit(b, act);
         surface(b, b.h / 2, Glass::Clear, over, pressed == act);
@@ -171,15 +211,16 @@ class Native : public UI {
             b.y++;
             y++;
         }
-        if (s.jupiter)
+        if (jupiter())
             for (int k = 1; k < 6; k++)
                 rect({x - k, y - k + 2, width + 2 * k, 40 + k * 2}, ice, 20 + k, 8);
         surface(b, 20, Glass::Ice, over, down);
-        text(str, x + 19, y + 20, 14, 0x0f2443, true);
-        icon("arrow", x + width - 35, y + 11, 18, 0x102849);
+        text(str, x + 19, y + 20, 14, ascii() ? ink : 0x0f2443, true);
+        icon("arrow", x + width - 35, y + 11, 18, ascii() ? ink : 0x102849);
     }
     void sidebar() {
-        image(art + "sky", 0, 0, s.w, s.h);
+        if (ascii()) starfield();
+        else image(art + "sky", 0, 0, s.w, s.h);
         int w = s.side(), left = s.compact ? 10 : 17, mid = s.compact ? 44 : 119;
         surface({left, 17, w - 8, s.h - 34}, 30, Glass::Smoke);
         if (s.compact)
@@ -214,17 +255,20 @@ class Native : public UI {
         if (!s.compact) {
             int y = s.h - 253;
             for (int side : {-1, 1}) {
+                if (ascii()) {
+                    asciiLine(mid + (side < 0 ? -79 : 14), y + 16, 65, .5f);
+                    continue;
+                }
                 rect({mid + (side < 0 ? -79 : 14), y + 15, 65, 1}, accent, 0, 94);
-                if (!s.jupiter) rect({mid + (side < 0 ? -63 : 19), y + 18, 44, 1}, ice, 0, 88);
+                if (!jupiter()) rect({mid + (side < 0 ? -63 : 19), y + 18, 44, 1}, ice, 0, 88);
             }
             icon("spark", mid - 8, y + 8, 16, accent);
-            image(art + "badge", mid - 80, y + 37, 160, 35);
+            if (ascii()) asciiWave({mid - 80, y + 32, 160, 46});
+            else image(art + "badge", mid - 80, y + 37, 160, 35);
             text("Daily progress", 39, y + 105, 13, fg, true);
             text(to_string(3 - s.todo()) + " / 3", w - 16, y + 105, 13, ice, true, 1);
             int span = w - 55;
-            rect({39, y + 126, span, 6}, ice, 3, 47);
-            if (s.todo() < 3)
-                rect({39, y + 126, span * (3 - s.todo()) / 3, 6}, ice, 3);
+            progress({39, y + 126, span, 6}, (3 - s.todo()) / 3.f);
             divider(37, s.h - 93, w - 50);
         }
         int avatarX = s.compact ? mid - 20 : 35;
@@ -236,9 +280,9 @@ class Native : public UI {
         }
         roundButton({w + 16, 22, 40, 40}, Collapse, "panel");
         heading(nav[s.page], w + 72, 42, 23);
-        switchButton({s.w - 441, 22, 168, 40});
+        themeButton({s.w - 441, 22, 168, 40});
         Box search{s.w - 260, 22, 232, 40};
-        surface(search, 20, Glass::Clear, hit(search, Search), pressed == Search);
+        surface(search, 20, Glass::Well, hit(search, Search), pressed == Search);
         icon("search", search.x + 16, 33, 18, ice);
         text("Search workspace", search.x + 43, 42, 13, dim);
         rect({s.w - 88, 31, 48, 22}, ice, 9, 34);
@@ -252,7 +296,8 @@ class Native : public UI {
         if (over)
             surface(b, 15, Glass::Clear, false, pressed == action);
         if (p == 4) {
-            image(art + "proj" + to_string(i), x, y - 19, 49, 38);
+            if (ascii()) thumbnail(i, {x, y - 19, 49, 38});
+            else image(art + "proj" + to_string(i), x, y - 19, 49, 38);
             text(e.title, x + 64, y - 10, 15, fg, true);
             text(e.sub, x + 64, y + 11, 12, dim);
             text(times[i], right - 27, y, 12, dim, false, 1);
@@ -267,7 +312,7 @@ class Native : public UI {
                 rect({x + 1, y - 9, 18, 18}, 0x1d1933, 9);
             }
             text(e.title, x + 34, y, 14, done ? dim : fg);
-            Color colors[] = {accent, ice, s.jupiter ? 0xe1baffu : 0xb1b8f6u};
+            Color colors[] = {accent, ice, ascii() ? 0xc4c4cau : jupiter() ? 0xe1baffu : 0xb1b8f6u};
             rect({right - 68, y - 12, 68, 24}, colors[i], 12, 32);
             text(e.sub, right - 34, y, 12, colors[i], true, 2);
         } else {
@@ -324,15 +369,21 @@ class Native : public UI {
         int plotH = b.h - 147;
         for (int i = 0; i < 3; i++)
             rect({x, y + 113 + i * (plotH - 26) / 2, b.w - 48, 1}, 0xe9f2ff, 0, 29);
-        image(art + "trend" + to_string(s.month), x, y + 103, b.w - 48, plotH);
+        if (ascii()) asciiChart({x, y + 106, b.w - 48, plotH - 8});
+        else image(art + "trend" + to_string(s.month), x, y + 103, b.w - 48, plotH);
         for (int i = 0; i < 7; i++)
             text(days[s.month][i], x + 12 + i * (b.w - 72) / 6, y + b.h - 25, 11, dim, false, 2);
     }
     void dashboard(int x, int width) {
         surface({x, 83, width, 203}, 28, Glass::Hero);
+        if (ascii()) {
+            // The planet keeps to the right; the text on the left always stays clear of its rings.
+            const float radius = std::min(80.f, (width - 380) / 5.2f);
+            planet({x + 356, 90, width - 366, 189}, x + width - 48 - radius * 2.1f, 184, radius);
+        }
         // The animated lights belong to the sky, never the text or the foreground subject.
         int span = std::max(1, width - 352 - 265);
-        for (int i = 0; i < 29; ++i) {
+        for (int i = 0; i < 29 && !ascii(); ++i) {
             int sx = x + 352 + (i * 179 + 47) % span, sy = 99 + (i * 37) % 122;
             float glow = .5f + .5f * std::sin(s.seconds * (1.2 + .1 * (i % 6)) + i * 3.7);
             int a = int(210 * glow * glow);
@@ -344,7 +395,8 @@ class Native : public UI {
         }
         icon("spark", x + 27, 104, 18, accent);
         text("WEDNESDAY, DECEMBER 23", x + 54, 113, 11, accent, true);
-        image(art + "welcome", x + 28, 132, s.jupiter ? 313 : 276, s.jupiter ? 45 : 39);
+        if (ascii()) text("Welcome, You", x + 27, 152, 34, fg, true);
+        else image(art + "welcome", x + 28, 132, jupiter() ? 313 : 276, jupiter() ? 45 : 39);
         text(s.summary(), x + 28, 191, 15, 0xe0e1f1);
         primary(x + 28, 218, "Start review", Review, 164);
         Box pause{x + 204, 218, 40, 40};
@@ -371,7 +423,7 @@ class Native : public UI {
         heading(s.title(), x + 28, y + 39, 20);
         roundButton({x + 440, y + 20, 38, 38}, Close, "close");
         if (s.modal == Search) {
-            surface({x + 24, y + 73, 452, 42}, 21, Glass::Clear, true);
+            surface({x + 24, y + 73, 452, 42}, 21, Glass::Well, true);
             icon("search", x + 37, y + 85, 18, dim);
             text(s.query.empty() ? "Type to search..." : s.query, x + 66, y + 94, 15,
                  s.query.empty() ? dim : fg);
@@ -421,6 +473,7 @@ class Native : public UI {
         SDL_SetCursor(SDL_GetDefaultCursor());
         SDL_DestroyCursor(pointer);
         releaseSized();
+        releaseSheets();
         releasePictures();
         releaseModels();
         closeAudio();
@@ -440,6 +493,7 @@ class Native : public UI {
         if (now != scale) {
             // Lettering and artwork are cached at exact screen pixels.
             releaseSized();
+            releaseSheets();
             scale = now;
             laidOut = -1;
             layoutWidth = 0;
@@ -462,11 +516,14 @@ class Native : public UI {
         hoverLink.clear();
         for (auto &row : chat.rows) hitKeys.push_back(row.key);
         setStyle();
+        advanceSpace();
         hits.clear();
         hand = false;
         if (hitModal != s.modal) pressed = 0;
         hitModal = s.modal;
-        if (s.page != 1 || s.modal) closeOverlays();
+        if (s.modal || lookPage != s.page) themeMenu = false;
+        lookPage = s.page;
+        if (s.modal || (s.page != 1 && !themeMenu)) closeOverlays();
         drawingBackdrop = s.modal || overlayOpen();
         viewBoxes.clear();
         auto *previous = SDL_GetRenderTarget(r);

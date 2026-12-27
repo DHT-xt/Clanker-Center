@@ -102,11 +102,13 @@ int main(int argc, char **argv) {
         draw();
         assert(!view->wantsText());
         click(940, 40);
-        assert(!s.jupiter && s.modal == Search);
+        assert(s.theme == State::Pso && !view->themeMenu && s.modal == Search);
         s.act(Close);
         draw();
         click(940, 40);
-        assert(s.jupiter && chat.draft().text == "Olá, ação 123\n");
+        assert(view->themeMenu && !view->wantsText());
+        clickAction(Theme + State::Jupiter);
+        assert(s.theme == State::Jupiter && !view->themeMenu && chat.draft().text == "Olá, ação 123\n");
         s.act(Page);
         draw();
         assert(!view->wantsText());
@@ -175,7 +177,7 @@ int main(int argc, char **argv) {
             draw(("build/gateway-check/claw-" + to_string(100 + i) + ".png").c_str());
         }
         view->fixedTick = 24000 + 240;
-        s.jupiter = true;
+        s.theme = State::Jupiter;
         draw("build/gateway-check/chat-jupiter.png");
         // A maximized 1080p window: fractional scale, so lettering must match physical pixels.
         const string dir = "build/gateway-check/", root = std::filesystem::current_path().string() + "/";
@@ -507,7 +509,7 @@ int main(int argc, char **argv) {
         chat.revision++;
         s.page = 0;
         draw((dir + "home.png").c_str());
-        s.jupiter = false;
+        s.theme = State::Pso;
         draw((dir + "home-pso.png").c_str());
         s.page = 1;
         draw();

@@ -6,8 +6,9 @@ struct Confirm {
     int count = 0;
     Uint64 shown = 0;
 } confirm;
-bool overlayOpen() const { return !menuKey.empty() || !menuSection.empty() || confirm.open || !modelFull.empty(); }
+bool overlayOpen() const { return themeMenu || !menuKey.empty() || !menuSection.empty() || confirm.open || !modelFull.empty(); }
 void closeOverlays() {
+    themeMenu = false;
     menuKey.clear();
     menuSection.clear();
     modelFull.clear();
@@ -33,7 +34,7 @@ void shield() {
 }
 Box panel(int x, int y, int w, int h) {
     Box b{std::clamp(x, 10, std::max(10, s.w - w - 10)), std::clamp(y, 10, std::max(10, s.h - h - 10)), w, h};
-    rect(b, 0x0b0c1c, 14, 245);
+    rect(b, 0x0b0c1c, 14, ascii() ? 255 : 245);
     surface(b, 16, Glass::Smoke);
     hit(b, ChatMenu + 999); // Swallow clicks on the frame.
     hand = false;
@@ -103,7 +104,7 @@ void confirmation() {
     chatButton({b.x + b.w - 246, b.y + 150, 104, 38}, ChatCancel, "Cancel");
     Box yes{b.x + b.w - 130, b.y + 150, 104, 38};
     bool hot = hit(yes, ChatConfirm);
-    rect(yes, hot ? 0xe5566c : 0xc23f55, s.jupiter ? 19 : 7);
+    rect(yes, hot ? 0xe5566c : 0xc23f55, ascii() ? 14 : jupiter() ? 19 : 7);
     text("Delete", yes.x + 52, yes.y + 19, 13, fg, true, 2);
 }
 void largeModel() {
@@ -115,8 +116,29 @@ void largeModel() {
     Box b{s.side() + 28, 30, s.w - s.side() - 56, s.h - 60};
     drawModel(*m, b, b);
 }
+void lookMenu() {
+    shield();
+    Box b = panel(s.w - 441, 68, 292, 46 + State::Looks * 56 + 46);
+    text("Interface style", b.x + 18, b.y + 22, 12, dim, true);
+    int y = b.y + 38;
+    for (int i = 0; i < State::Looks; ++i, y += 56) {
+        Box item{b.x + 8, y, b.w - 16, 52};
+        const bool over = hit(item, Theme + i), here = s.theme == i;
+        if (over || here)
+            surface(item, 14, here ? Glass::Selected : Glass::Clear, over, pressed == Theme + i);
+        swatch(item.x + 14, item.y + 17, i);
+        text(State::lookName[i], item.x + 46, item.y + 18, 14, fg, true);
+        text(State::lookNote[i], item.x + 46, item.y + 37, 12, dim);
+        if (here)
+            icon("check", item.x + item.w - 30, item.y + 18, 16, ice);
+    }
+    divider(b.x + 14, y + 3, b.w - 28);
+    menuItem({b.x + 8, y + 8, b.w - 16, 32}, Motion, s.paused ? "Resume animation" : "Pause animation", s.paused ? "play" : "stop");
+}
 void overlay() {
-    if (confirm.open)
+    if (themeMenu)
+        lookMenu();
+    else if (confirm.open)
         confirmation();
     else if (!modelFull.empty())
         largeModel();

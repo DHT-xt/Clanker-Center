@@ -49,14 +49,18 @@ inline const string questions[] = {"How many unique_ptrs can own the same object
 inline const string answers[] = {"Only one at a time.", "Work submitted to the GPU.",
                                  "To control edge flow and deformation.",
                                  "Positions in the 2D texture space."};
-enum Action { Collapse = 1, Search, Period, Review, Close, Reveal, Next, Motion, SwitchTheme, Page = 10, Detail = 100 };
+enum Action { Collapse = 1, Search, Period, Review, Close, Reveal, Next, Motion, SwitchTheme, Page = 10, Theme = 20, Detail = 100 };
 struct State {
     int w = 1320, h = 840, page = 0, modal = 0, question = 0;
     bool compact = false, month = false, revealed = false;
     std::array<bool, 3> checked{};
     string query;
     bool live = false;
-    bool paused = false, jupiter = false;
+    static constexpr int Pso = 0, Jupiter = 1, Ascii = 2, Looks = 3;
+    static constexpr const char *lookName[] = {"PSO J318.5", "Jupiter", "ASCII Void"};
+    static constexpr const char *lookNote[] = {"Art Deco, faceted", "Aurora, soft glass", "Black soft UI, live ASCII"};
+    int theme = Pso;
+    bool paused = false;
     double seconds = 0;
     bool animating() const {
 #ifdef DEMO_B
@@ -80,8 +84,10 @@ struct State {
         revision++;
         if (a == Motion)
             paused = !paused;
-        else if (a == SwitchTheme && !modal)
-            jupiter = !jupiter;
+        else if (a >= Theme && a < Theme + Looks) {
+            if (!modal)
+                theme = a - Theme;
+        }
         else if (a == Collapse)
             compact = !compact;
         else if (a == Period)
@@ -159,6 +165,21 @@ struct State {
     }
     int ctaAction() const { return modal != Review ? Close : !revealed ? Reveal : Next; }
 };
+// The chosen style is remembered by name, so adding or reordering styles never changes it.
+inline int readLook(const string &path) {
+    int look = State::Pso;
+    if (auto *text = static_cast<char *>(SDL_LoadFile(path.c_str(), nullptr))) {
+        for (int i = 0; i < State::Looks; ++i)
+            if (string(text) == State::lookName[i])
+                look = i;
+        SDL_free(text);
+    }
+    return look;
+}
+inline bool writeLook(const string &path, int look) {
+    const string name = State::lookName[look];
+    return SDL_SaveFile(path.c_str(), name.data(), name.size());
+}
 struct UI {
     SDL_Renderer *r;
     State &s;
@@ -167,6 +188,7 @@ struct UI {
     virtual bool poll() { return false; }
     virtual bool dismiss() { return false; }
     virtual bool animated() const { return false; }
+    virtual int cadence() const { return 32; } // Milliseconds between frames while something moves
     virtual void draw() = 0;
     virtual void event(SDL_Event &) = 0;
     virtual ~UI() = default;
