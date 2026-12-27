@@ -59,6 +59,8 @@ void workingLine(int x, int cy) {
 bool animated() const override {
     if (!s.live || s.modal || s.page > 1)
         return false;
+    if (s.page == 1 && pageShown() && SDL_GetTicks() - pageMoved < 700)
+        return true;
     if (s.page == 1 && (modelsMoving || chat.dictation != Conversations::Quiet || !chat.speechId.empty()))
         return true;
     if (overlayOpen())

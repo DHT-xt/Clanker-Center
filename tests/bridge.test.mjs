@@ -4,7 +4,7 @@ import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 
-import {bridge, join2, modelPaths, mulaw, parts, readAttachments, sections, speakable, speechPieces} from '../gateway/bridge.mjs';
+import {bridge, documentKind, documentPaths, join2, movesIn, modelPaths, mulaw, parts, readAttachments, sections, speakable, speechPieces} from '../gateway/bridge.mjs';
 
 const dir = await mkdtemp(join(tmpdir(), 'clanker-test-'));
 
@@ -15,7 +15,7 @@ const rows = [
   {key: 'agent:main:dashboard:background', kind: 'direct', isBackground: true}
 ];
 const calls = [], events = [];
-let modelText = '', inFlight, failDelete = false, converted = 0;
+let modelText = '', moveCall = null, inFlight, failDelete = false, converted = 0;
 const adapter = bridge(
     {
       async request(method, p) {
@@ -49,7 +49,8 @@ const adapter = bridge(
                   content: [{type: 'thinking', text: 'private'}, {type: 'text', text: 'Visible'}, {type: 'image', artifactId: 'art-b64', alt: 'a/../plot.png', mimeType: 'image/png', width: 4, height: 3}, {type: 'attachment', attachment: {kind: 'document', artifactId: 'art-url', label: 'notes.txt', mimeType: 'text/plain'}}]
                 },
                 {role: 'toolResult', content: 'internal'},
-                ...modelText ? [{role: 'assistant', content: modelText}] : []
+                ...modelText ? [{role: 'assistant', content: modelText}] : [],
+                ...moveCall ? [{role: 'assistant', content: moveCall}] : []
               ],
               inFlightRun: inFlight,
               olderCursor: 'prev',
@@ -78,6 +79,10 @@ const adapter = bridge(
           case 'artifacts.download':
             return p.artifactId === 'art-b64' ? {encoding: 'base64', data: Buffer.from('PIC').toString('base64')} :
                                                 {url: '/api/file'};
+          case 'sessions.files.list':
+            return {root: dir, files: [{path: join(dir, 'edited.md'), kind: 'modified', missing: false}, {path: 'gone.md', kind: 'read', missing: true}]};
+          case 'progressCard.get':
+            return {card: {markdown: 'Half way', steps: [{step: 'One', status: 'completed'}, {step: 'Two', status: 'in_progress'}]}};
           case 'exec.approval.list':
             return [{id: 'old'}];
           case 'plugin.approval.list':
@@ -254,6 +259,38 @@ for (let i = 0; i < 2; ++i) {
 assert.equal(converted, 1);
 await command({op: 'model', id: 'local:/etc/passwd'});
 assert.equal(events.at(-1).type, 'model-error');
+// Side panel: plan, files from the session, moves that really happened, and documents a reply mentions.
+assert.deepEqual(documentPaths('See `memory/a.md`, [g](docs/My%20Guide.html#x), https://x.y/z.html, [w](https://a.b/c.md) and /t/r.html.', '/w').sort(),
+                 ['/t/r.html', '/w/docs/My Guide.html', '/w/memory/a.md']);
+assert.deepEqual(documentPaths('`memory/a.md`'), []);
+assert.deepEqual(['a.md', 'b.HTM', 'c.cpp', 'd.pdf', 'e.png', 'f.blend', 'Makefile'].map(documentKind), ['md', 'html', 'text', 'none', 'image', 'model', 'text']);
+assert.deepEqual(movesIn('cd "/a b" && mv x "s/y z"; mv -f /1 /2 /d/', '/w').map(m => [m.from, m.to]), [['/a b/x', '/a b/s/y z'], ['/1', '/d'], ['/2', '/d']]);
+for (const c of ['mv $A /b', 'mv *.png /z', 'mv a b', 'echo "mv /a /b"', 'cat <<E\nmv /a /b\nE', 'cd x && mv a b', 'mv "/a'])
+  assert.deepEqual(movesIn(c), [], c);
+await writeFile(join(dir, 'edited.md'), '# Title\n\n![pic](pic.png)\n![out](../x.png)\n');
+await writeFile(join(dir, 'pic.png'), 'x');
+await writeFile(join(dir, 'moved.txt'), 'moved');
+await writeFile(join(dir, 'raw.dat'), Buffer.from([1, 0, 2]));
+modelText = 'Saved `edited.md` and `' + join(dir, 'raw.dat') + '`.';
+moveCall = [{type: 'toolcall', id: 'mv1', name: 'exec', arguments: {command: `mv ${dir}/old.txt ${dir}/moved.txt && mv ${dir}/old2.txt ${dir}/nowhere.txt`}}, {type: 'tool_result', tool_use_id: 'mv1', content: 'x'}];
+await command({op: 'refresh'});
+assert.deepEqual(events.at(-1).messages.flatMap(m => m.parts).filter(p => p.media?.doc).map(p => p.media.name), ['edited.md']);
+await command({op: 'details', on: true});
+const side = events.at(-1);
+assert.deepEqual(side.steps, [{text: 'One', state: 'completed'}, {text: 'Two', state: 'in_progress'}]);
+assert.deepEqual(side.files.map(f => [f.name, f.kind, f.view]), [['moved.txt', 'moved', 'text'], ['edited.md', 'modified', 'md']]);
+assert.equal(side.files[0].from, join(dir, 'old.txt'));
+await command({op: 'doc', id: side.files[1].id});
+assert.deepEqual(events.at(-1).parts.map(p => p.media?.id ?? p.text), ['# Title', 'file:' + join(dir, 'pic.png'), '![out](../x.png)']);
+await writeFile(join(dir, 'edited.md'), '# Changed');
+for (let i = 0; i < 40 && events.at(-1).text !== '# Changed'; ++i) await new Promise(done => setTimeout(done, 100));
+assert.equal(events.at(-1).text, '# Changed');
+await command({op: 'doc-close'});
+await command({op: 'doc', id: 'local:/etc/passwd'});
+assert.deepEqual([events.at(-1).type, events.at(-1).reason], ['doc-error', 'unknown']);
+await command({op: 'details', on: false});
+modelText = '';
+moveCall = null;
 // Read aloud: readable text only, in order, and silent after stop.
 assert.equal(speakable('# Oi 🟢\n**Veja** [o site](https://x.y)\n```js\ncode\n```\n| A | B |\n|---|---|\n| 1 | 2 |'), 'Oi\nVeja o site\nA, B.\n1, 2.');
 const long = 'Uma frase simples. '.repeat(80), pieces = speechPieces(long);
@@ -307,4 +344,4 @@ await command({op: 'send', key, id: 'sid1', text: 'No retry'});
 assert.equal(sends(), before);
 await rm(dir, {recursive: true});
 console.log(
-    'OK: groups, streaming, tool steps, media, 3D paths, speech, dictation, deletion, attachments, approvals, simulated create, history filtering, stale session, UTF-8 send, no delivery, stream, exact abort, offline');
+    'OK: groups, side panel, streaming, tool steps, media, 3D paths, speech, dictation, deletion, attachments, approvals, simulated create, history filtering, stale session, UTF-8 send, no delivery, stream, exact abort, offline');

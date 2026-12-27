@@ -28,7 +28,7 @@ struct Conversations {
         bool image = false;
         int w = 0, h = 0;
         long long size = 0;
-        bool model = false;
+        bool model = false, doc = false;
     };
     struct Step {
         Str id, label, detail, state;
@@ -70,7 +70,7 @@ struct Conversations {
                 auto &v = p["media"];
                 part.isMedia = true;
                 part.media = {v.at("id"), v.at("name"), v.at("mime"), v.at("image"),
-                              v.at("w"),  v.at("h"),    v.at("size"), v.value("model", false)};
+                              v.at("w"),  v.at("h"),    v.at("size"), v.value("model", false), v.value("doc", false)};
             } else if (p.contains("tool")) {
                 auto &v = p["tool"];
                 part.isStep = true;
@@ -82,6 +82,62 @@ struct Conversations {
         return out;
     }
     std::vector<Approval> approvals;
+    // Side panel: the agent's plan, files this conversation touched and one open document.
+    struct Plan {
+        Str text, state;
+    };
+    struct Touched {
+        Str id, name, path, view, kind, from;
+        long long size = 0;
+    };
+    struct Details {
+        std::vector<Plan> steps;
+        std::vector<Touched> files;
+        Str note;
+        bool ready = false;
+        int revision = 0;
+    } details;
+    struct Doc {
+        bool open = false, loading = false, cut = false, net = false, source = false, html = false, md = false;
+        bool offline = false; // The page asked for something from the internet.
+        Str id, name, path, view, text, error, link, frame;
+        std::vector<Part> parts;
+        int turn = -1, revision = 0;
+    } doc;
+    int docW = 600, docH = 600;
+    float docScale = 1;
+    void openDoc(const Str &id, const Str &name, bool source = false, bool net = false) {
+        if (!child)
+            return;
+        const bool again = doc.open && doc.id == id;
+        if (!doc.frame.empty())
+            SDL_RemovePath(doc.frame.c_str());
+        Doc next;
+        next.open = next.loading = true;
+        next.id = id;
+        next.name = name;
+        next.source = source;
+        next.net = net;
+        next.html = again && doc.html;
+        next.md = again && doc.md;
+        next.path = again ? doc.path : "";
+        next.revision = doc.revision + 1;
+        doc = std::move(next);
+        tell({{"op", "doc"}, {"id", id}, {"source", source}, {"net", net}, {"w", docW}, {"h", docH}, {"scale", docScale}});
+    }
+    void closeDoc() {
+        if (doc.open)
+            tell({{"op", "doc-close"}});
+        if (!doc.frame.empty())
+            SDL_RemovePath(doc.frame.c_str());
+        int revision = doc.revision + 1;
+        doc = {};
+        doc.revision = revision;
+    }
+    void tell(const Json &j) { // Works without the Gateway: documents are local.
+        if (child)
+            queue += j.dump(-1, ' ', false, Json::error_handler_t::replace) + "\n";
+    }
     // 3D: file ready for the viewer, and why a model cannot be shown.
     std::map<Str, Str> modelPath, modelError;
     std::set<Str> modelAsked;
@@ -228,6 +284,7 @@ struct Conversations {
     bool more = false, fetching = false, disabled = true, focused = false, selectAll = false;
     int scroll = 0, maxScroll = 0, listScroll = 0, revision = 0;
     SDL_Process *child = nullptr;
+    const char *helper = "gateway/bridge.mjs";
     Str buffer, queue;
     bool started = false, resume = false;
     const Session *find(const Str &k) const {
@@ -270,6 +327,7 @@ struct Conversations {
         mediaPath.clear();
         mediaFailed.clear();
         modelPath.clear();
+        doc = {};
     }
     ~Conversations() {
         shutdown();
@@ -282,7 +340,7 @@ struct Conversations {
             return;
         started = true;
         notice.clear();
-        const char *args[] = {"node", "gateway/bridge.mjs", nullptr};
+        const char *args[] = {"node", helper, nullptr};
         auto props = SDL_CreateProperties();
         SDL_SetPointerProperty(props, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, args);
         SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDIN_NUMBER, SDL_PROCESS_STDIO_APP);
@@ -316,6 +374,8 @@ struct Conversations {
         collapsed.erase(find(target)->section);
         since = 0;
         mediaFailed.clear();
+        details = {{}, {}, {}, false, details.revision + 1};
+        closeDoc();
         sentFiles.clear();
         submitted.clear();
         sessionId.clear();
@@ -399,6 +459,67 @@ struct Conversations {
             if (!key.empty() && !find(key)) {
                 disabled = true;
                 notice = "Session unavailable. Select another conversation.";
+            }
+            return;
+        }
+        if (type == "details") {
+            if (k != key)
+                return;
+            Details next;
+            next.note = e.at("note");
+            for (auto &v : e.at("steps"))
+                next.steps.push_back({v.at("text"), v.at("state")});
+            for (auto &v : e.at("files"))
+                next.files.push_back({v.at("id"), v.at("name"), v.at("path"), v.at("view"), v.at("kind"), v.at("from"), v.at("size")});
+            next.ready = true;
+            next.revision = details.revision + 1;
+            details = std::move(next);
+            return;
+        }
+        if (type == "doc") {
+            if (!doc.open || e.at("id") != doc.id)
+                return;
+            doc.loading = e.at("view") == "html";
+            doc.error.clear();
+            doc.view = e.at("view");
+            doc.name = e.at("name");
+            doc.path = e.at("path");
+            doc.turn = e.at("turn");
+            doc.text = e.value("text", Str{});
+            doc.cut = e.value("cut", false);
+            doc.html = doc.view == "html" || e.value("html", false);
+            doc.md = e.value("md", false);
+            doc.parts = e.contains("parts") ? readParts(e["parts"]) : std::vector<Part>{};
+            doc.revision++;
+            return;
+        }
+        if (type == "doc-error") {
+            if (doc.open && e.at("id") == doc.id) {
+                auto why = e.at("reason").get<Str>();
+                doc.loading = false;
+                doc.error = why == "missing" ? "This file no longer exists." : why == "binary" ? "This file is not text." : "This file could not be opened.";
+            }
+            return;
+        }
+        if (type.starts_with("page-")) {
+            const bool mine = doc.open && doc.view == "html" && e.at("job") == doc.turn;
+            if (type == "page-frame") {
+                auto path = e.at("path").get<Str>();
+                if (!mine) {
+                    SDL_RemovePath(path.c_str());
+                    return;
+                }
+                if (!doc.frame.empty())
+                    SDL_RemovePath(doc.frame.c_str());
+                doc.frame = path;
+                doc.loading = false;
+            } else if (mine && type == "page-link")
+                doc.link = e.at("url");
+            else if (mine && type == "page-offline")
+                doc.offline = true;
+            else if (mine && type == "page-error") {
+                doc.loading = false;
+                doc.error = e.at("reason") == "missing" ? "Install Chromium to preview HTML." : "The preview stopped. Reload to try again.";
             }
             return;
         }

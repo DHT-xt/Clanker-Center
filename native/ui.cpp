@@ -424,6 +424,7 @@ class Native : public UI {
         releasePictures();
         releaseModels();
         closeAudio();
+        if (pageTexture) SDL_DestroyTexture(pageTexture);
         for (auto f : face)
             FT_Done_Face(f);
         for (auto f : fallback)
@@ -452,6 +453,9 @@ class Native : public UI {
         hitTools.clear();
         hitSpeech.clear();
         hitSteps.clear();
+        hitFilesTouched.clear();
+        hitActivity.clear();
+        panelHint.clear();
         modelsMoving = false;
         hoverLink.clear();
         for (auto &row : chat.rows) hitKeys.push_back(row.key);
@@ -498,7 +502,7 @@ class Native : public UI {
             SDL_SetCursor(cur);
     }
     void event(SDL_Event &e) override {
-        if (modelInput(e) || chatInput(e)) return;
+        if (panelInput(e) || modelInput(e) || chatInput(e)) return;
         if (e.type == SDL_EVENT_WINDOW_MOUSE_LEAVE) {
             mx = my = -1;
             pressed = 0;

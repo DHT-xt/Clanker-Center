@@ -408,8 +408,11 @@ void transcript(Box b) {
             }
             if (!m.body.empty())
                 spoken = m.id;
-            for (auto &p : parts)
+            for (auto &p : parts) {
+                if (p.isMedia && p.media.doc) // One card per document, where it was last mentioned.
+                    std::erase_if(reply, [&](auto &v) { return v.isMedia && v.media.id == p.media.id; });
                 reply.push_back(std::move(p));
+            }
         }
         if (!chat.submitted.empty() || !chat.sentFiles.empty()) {
             flush();

@@ -128,16 +128,18 @@ void drawMedia(const Conversations::Media &m, Box b, Box clip) {
         return;
     }
     surface(b, 12, Glass::Clear, over);
-    icon("book", b.x + 13, b.y + 14, 18, ice);
+    icon(m.doc ? "file" : "book", b.x + 13, b.y + 14, 18, ice);
     string size = m.size ? bytes(m.size) : "";
     text(fit(m.name, b.w - 150, 14), b.x + 42, b.y + b.h / 2, 14, fg);
-    text(over ? "Save" : size, b.x + b.w - 14, b.y + b.h / 2, 12, over ? fg : dim, 0, 1);
+    text(over ? m.doc ? "Open" : "Save" : size, b.x + b.w - 14, b.y + b.h / 2, 12, over ? fg : dim, 0, 1);
 }
 const Conversations::Media *findMedia(const string &id) const {
     for (auto &m : chat.messages)
         for (auto &p : m.parts)
             if (p.isMedia && p.media.id == id)
                 return &p.media;
+    if (docMedia.id == id && !id.empty())
+        return &docMedia;
     return nullptr;
 }
 
@@ -453,7 +455,9 @@ bool extraAction(int a) {
             });
     } else if (a >= ChatMedia) {
         if (auto m = findMedia(pressedKey)) {
-            if (!showsPicture(*m))
+            if (m->doc)
+                showDoc(m->id, m->name);
+            else if (!showsPicture(*m))
                 chat.request({{"op", "save"}, {"key", chat.key}, {"id", m->id}});
             else {
                 chat.mediaOpen.push_back(m->id);

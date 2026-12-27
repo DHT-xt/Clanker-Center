@@ -1,14 +1,15 @@
 // A private stdio adapter, not a server. Authentication and the WebSocket stay in OpenClaw's SDK.
 import {createHash, randomUUID} from 'node:crypto';
 import {mkdtempSync, rmSync} from 'node:fs';
-import {readFile, realpath, stat, writeFile} from 'node:fs/promises';
+import {open, readFile, realpath, stat, writeFile} from 'node:fs/promises';
 import {createRequire} from 'node:module';
 import {homedir, tmpdir} from 'node:os';
-import {basename, dirname, extname, join, normalize} from 'node:path';
+import {basename, dirname, extname, isAbsolute, join, normalize, resolve, sep} from 'node:path';
 import {createInterface} from 'node:readline';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 import {execFile, execFileSync} from 'node:child_process';
 import {promisify} from 'node:util';
+import {pageHost} from './page.mjs';
 
 export async function localClient(callbacks) {
   const home = homedir();
@@ -58,7 +59,7 @@ export async function localClient(callbacks) {
 const MiB = 1048576;
 const types = {
   png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif',
-  pdf: 'application/pdf', zip: 'application/zip', json: 'application/json', txt: 'text/plain',
+  pdf: 'application/pdf', zip: 'application/zip', json: 'application/json', htm: 'text/html', markdown: 'text/markdown', txt: 'text/plain',
   log: 'text/plain', md: 'text/markdown', csv: 'text/csv', html: 'text/html', mp4: 'video/mp4',
   glb: 'model/gltf-binary', gltf: 'model/gltf+json', webm: 'video/webm', mov: 'video/quicktime', mkv: 'video/x-matroska', m4v: 'video/x-m4v', avi: 'video/x-msvideo', mp3: 'audio/mpeg', wav: 'audio/wav', ogg: 'audio/ogg'
 };
@@ -118,6 +119,95 @@ export function modelPaths(text) {
   all(`(?:^|[\\s"'(*])(/[^\\s"'\`()<>|*]+${kinds})(?![\\w/.-]*\\w)`);
   return [...found].slice(0, 6);
 }
+// Documents the side panel can show, and how.
+export function documentKind(name) {
+  const ext = extension(name);
+  if (['md', 'markdown'].includes(ext)) return 'md';
+  if (['html', 'htm'].includes(ext)) return 'html';
+  if (['png', 'jpg', 'jpeg', 'webp', 'gif'].includes(ext)) return 'image';
+  if (shapes.has(ext)) return 'model';
+  return /^(pdf|zip|gz|xz|7z|tar|rar|docx?|xlsx?|pptx?|mp[34]|webm|mov|mkv|avi|wav|ogg|exe|so|o|bin|wasm|ttf|otf|woff2?|sqlite|db)$/.test(ext) ? 'none' : 'text';
+}
+// Markdown and HTML files a reply mentions. Relative names only count when marked as code or a link.
+export function documentPaths(text, root = '') {
+  const found = new Set(), kinds = '\\.(?:md|markdown|html?)';
+  const add = (path, link) => {
+    if (/^(?!file:)[a-z][\w+.-]*:/i.test(path)) return;
+    path = path.replace(/^file:\/\//, '').replace(/^~(?=\/)/, homedir());
+    if (link) {
+      try {
+        path = decodeURIComponent(path);
+      } catch {
+      }
+    }
+    if (path.includes('\0') || (!isAbsolute(path) && !root)) return;
+    found.add(normalize(isAbsolute(path) ? path : join(root, path)));
+  };
+  const all = (pattern, link) => {
+    for (const m of text.matchAll(new RegExp(pattern, 'gim'))) add(m[1], link);
+  };
+  all(`\\]\\(<?([^)>\\n]+${kinds})(?:#[^)>\\n]*)?>?\\)`, true);
+  all(`\`([^\`\\n]+${kinds})\``);
+  all(`^\\s*(?:MEDIA:\\s*)?(~?/[^\\n\`*<>|]+${kinds})\\s*$`);
+  all(`(?:^|[\\s"'(*])(~?/[^\\s"'\`()<>|*]+${kinds})(?![\\w/.-]*\\w)`);
+  return [...found].slice(0, 12);
+}
+// Files moved by a shell command. Only plain `mv` with literal names is understood; anything else is skipped.
+export function movesIn(command, cwd) {
+  const moves = [];
+  if (typeof command !== 'string' || command.includes('<<') || command.length > 20000) return moves;
+  const words = [[]];
+  let word = '', open = false, literal = true;
+  const push = () => {
+    if (open) words.at(-1).push({text: word, literal});
+    word = '';
+    open = false;
+    literal = true;
+  };
+  for (let i = 0; i < command.length; ++i) {
+    const c = command[i];
+    if (c === "'") {
+      const end = command.indexOf("'", i + 1);
+      if (end < 0) return [];
+      word += command.slice(i + 1, end);
+      open = true;
+      i = end;
+    } else if (c === '"') {
+      open = true;
+      for (++i; command[i] !== '"'; ++i) {
+        if (i >= command.length) return [];
+        if (command[i] === '\\') ++i;
+        else if (/[$`]/.test(command[i])) literal = false;
+        word += command[i];
+      }
+    } else if (c === '\\') {
+      if (command[++i] !== '\n') word += command[i] ?? '', open = true;
+    } else if (/[;&|\n(){}]/.test(c)) {
+      push();
+      words.push([]);
+    } else if (/\s/.test(c)) push();
+    else {
+      if (/[$`*?[~]/.test(c)) literal = false;
+      word += c;
+      open = true;
+    }
+  }
+  push();
+  for (const list of words) {
+    const [name, ...args] = list;
+    if (name?.text === 'cd') {
+      const to = args.length === 1 && args[0].literal ? args[0].text : '';
+      cwd = to && (cwd || isAbsolute(to)) ? resolve(cwd ?? '/', to) : null;
+    }
+    if (name?.text !== 'mv') continue;
+    const paths = args.filter(a => !a.text.startsWith('-'));
+    if (args.some(a => /^(-t|--target)/.test(a.text) || /[<>]/.test(a.text)) || paths.length < 2 || paths.some(a => !a.literal)) continue;
+    if (!cwd && paths.some(a => !isAbsolute(a.text))) continue;
+    const to = resolve(cwd ?? '/', paths.at(-1).text);
+    for (const a of paths.slice(0, -1)) moves.push({from: resolve(cwd ?? '/', a.text), to, into: paths.length > 2 || paths.at(-1).text.endsWith('/')});
+  }
+  return moves;
+}
 // What a person would want to hear: no code, link targets, table rules or emoji.
 export function speakable(text) {
   return text.replace(/```[\s\S]*?(```|$)/g, '\n')
@@ -174,6 +264,7 @@ function media(p) {
     id: string(a.artifactId),
     name: (string(a.alt) || string(a.fileName) || string(a.label) || 'Attachment').replace(/\s+/g, ' ').slice(0, 160),
     mime,
+    doc: ['md', 'html'].includes(documentKind(string(a.fileName) || string(a.label) || string(a.alt))),
     model: isModel(string(a.fileName) || string(a.label) || string(a.alt)),
     image: a.kind === 'image' || mime.startsWith('image/') || /image/.test(p.type),
     w: Math.round(a.width) || 0,
@@ -185,7 +276,7 @@ const actions = {
   exec: 'Run command', bash: 'Run command', process: 'Check command', read: 'Read file', write: 'Write file',
   edit: 'Edit file', apply_patch: 'Edit files', ls: 'List folder', grep: 'Search files', glob: 'Find files',
   web_search: 'Search the web', websearch: 'Search the web', web_fetch: 'Open page', webfetch: 'Open page',
-  image_generate: 'Create image', view_image: 'Look at image', memory_search: 'Search memory', toolsearch: 'Find tool'
+  image_generate: 'Create image', view_image: 'Look at image', memory_search: 'Search memory', progress_card: 'Update progress', toolsearch: 'Find tool'
 };
 // One line describing a tool call: what it is for and what it runs. Its output is never included.
 export function step(id, name, args, state) {
@@ -289,6 +380,158 @@ export function bridge(client, out, files = {}) {
   let approver = false, talker = false;
   let dictation = null, speech = 0, converting = Promise.resolve();
   const modelFacts = new Map();
+  // Side panel: the plan, files this conversation touched, and one open document.
+  const page = files.page?.(m => page && out(m)), roots = new Map(), listed = new Map();
+  let details = false, detailsTimer, mentioned = new Map(), moved = new Map(), doc = null, docTurn = 0;
+  function rootOf(key) {
+    if (!roots.has(key))
+      roots.set(key, call('sessions.files.list', {sessionKey: key}).then(r => string(r.root), () => (roots.delete(key), '')));
+    return roots.get(key);
+  }
+  const entry = async (path, more) => {
+    const info = await stat(path).catch(() => null);
+    if (!info?.isFile()) return null;
+    const id = 'local:' + path, name = basename(path);
+    listed.set(id, path);
+    return {id, name, path, size: info.size, view: documentKind(name), at: info.mtimeMs, ...more};
+  };
+  async function sendDetails() {
+    const key = selected, rev = generation;
+    if (!key || !online || !details) return;
+    const [card, list] = await Promise.all([
+      call('progressCard.get', {sessionKey: key}).catch(() => null), call('sessions.files.list', {sessionKey: key}).catch(() => null)
+    ]);
+    const root = string(list?.root), items = new Map();
+    const put = async (path, more) => {
+      const item = !items.has(path) && await entry(path, more);
+      if (item) items.set(path, item);
+    };
+    for (const [from, to] of moved) await put(to, {kind: 'moved', from});
+    const session = (list?.files ?? []).filter(f => !f.missing)
+                        .map(f => ({kind: f.kind, path: isAbsolute(f.path) ? f.path : root && join(root, f.path)}))
+                        .filter(f => f.path);
+    for (const f of session.filter(f => f.kind === 'modified').slice(0, 80)) await put(f.path, {kind: 'modified'});
+    for (const path of [...mentioned.keys()].slice(-60)) await put(path, {kind: 'mentioned'});
+    for (const f of session.filter(f => f.kind === 'read').slice(0, 40)) await put(f.path, {kind: 'read'});
+    if (key !== selected || rev !== generation || !details) return;
+    const c = card?.card;
+    out({
+      type: 'details',
+      key,
+      note: string(c?.markdown).slice(0, 8000),
+      steps: (c?.steps ?? []).map(s => ({text: string(s.step).slice(0, 400), state: string(s.status)})),
+      files: [...items.values()].map(f => ({...f, from: f.from ?? ''}))
+    });
+  }
+  function detailsSoon(delay = 700) {
+    if (!details || detailsTimer) return;
+    detailsTimer = setTimeout(() => {
+      detailsTimer = null;
+      sendDetails().catch(() => {});
+    }, delay);
+  }
+  async function noteMoves(messages, results, root) {
+    for (const m of messages)
+      for (const p of Array.isArray(m.content) ? m.content : []) {
+        if (!/^(toolcall|tool_use)$/i.test(p?.type) || !results.has(p.id) || results.get(p.id)) continue;
+        const a = p.arguments ?? p.input ?? {};
+        for (const v of movesIn(a.command ?? a.cmd, string(a.workdir) || root || null)) {
+          const info = await stat(v.to).catch(() => null);
+          const to = info?.isDirectory() ? join(v.to, basename(v.from)) : v.to;
+          const here = await stat(to).catch(() => null), still = await stat(v.from).catch(() => null);
+          if (here?.isFile() && !still) moved.set(v.from, to);
+        }
+      }
+  }
+  async function readText(path, max = 1 * MiB) {
+    const info = await stat(path);
+    if (!info.isFile()) throw Error('file');
+    const handle = await open(path);
+    try {
+      const {buffer, bytesRead} = await handle.read(Buffer.alloc(Math.min(info.size, max)), 0, Math.min(info.size, max), 0);
+      const data = buffer.subarray(0, bytesRead);
+      if (data.subarray(0, 8192).includes(0)) throw Error('binary');
+      return {text: data.toString('utf8').replace(/\r\n?/g, '\n'), cut: info.size > max, mtime: info.mtimeMs};
+    } finally {
+      await handle.close();
+    }
+  }
+  // Markdown pictures from the document's own folder show inline; everything else stays text.
+  async function markdownParts(text, path, local) {
+    const list = [''], folder = dirname(path);
+    let code = false;
+    for (const line of text.split('\n')) {
+      if (/^\s*(```|~~~)/.test(line)) code = !code;
+      const m = !code && local && /^\s*!\[([^\]]*)\]\(<?([^)>\s]+)>?(?:\s+"[^"]*")?\)\s*$/.exec(line);
+      if (m && !/^[a-z][\w+.-]*:|^\//i.test(m[2]) && documentKind(m[2]) === 'image') {
+        const real = await realpath(join(folder, decodeURI(m[2]))).catch(() => '');
+        const info = real.startsWith(await realpath(folder) + sep) && await stat(real).catch(() => null);
+        if (info && info.isFile()) {
+          list.push({media: {id: 'file:' + real, name: m[1] || basename(real), mime: mimeOf(real), image: true, model: false, w: 0, h: 0, size: info.size}}, '');
+          continue;
+        }
+      }
+      list[list.length - 1] += line + '\n';
+    }
+    return list.filter(p => typeof p !== 'string' || p.trim()).map(p => typeof p === 'string' ? {text: p.trimEnd()} : p);
+  }
+  function closeDoc() {
+    ++docTurn;
+    clearInterval(doc?.timer);
+    doc = null;
+    page?.close();
+  }
+  async function openDoc(m) {
+    const id = string(m.id), item = known.get(id);
+    if (!listed.has(id) && !item) throw Error('unknown');
+    closeDoc();
+    const turn = docTurn, local = id.startsWith('local:');
+    const path = local ? id.slice(6) : await load(id, 24 * MiB);
+    if (turn !== docTurn) return;
+    const name = item?.name || basename(path), kind = documentKind(name), source = !!m.source || kind === 'text';
+    const mine = doc = {id, path, kind, mtime: 0};
+    const send = async () => {
+      const head = {type: 'doc', id, name, path: local ? path : '', turn};
+      if (kind === 'html' && !source) {
+        mine.mtime = (await stat(path)).mtimeMs;
+        if (doc !== mine) return;
+        out({...head, view: 'html', net: !!m.net});
+        if (!page) throw Error('page');
+        await page.open({path, folder: local ? dirname(path) : null, net: m.net, id: turn, w: m.w, h: m.h, scale: m.scale});
+        return;
+      }
+      if (kind === 'image' || kind === 'model' || kind === 'none') {
+        const size = (await stat(path)).size;
+        mine.mtime = (await stat(path)).mtimeMs;
+        if (kind === 'model') known.set(id, item ?? {id, name, mime: mimeOf(name), model: true, key: selected});
+        out({...head, view: kind, size});
+        return;
+      }
+      const {text, cut, mtime} = await readText(path);
+      mine.mtime = mtime;
+      const list = kind === 'md' && !source ? await markdownParts(text, path, local) : [];
+      if (doc === mine) out({...head, view: source ? 'text' : kind, text, cut, parts: list, html: kind === 'html', md: kind === 'md'});
+    };
+    await send();
+    if (doc !== mine || !local) return;
+    let busy = false;
+    mine.timer = setInterval(async () => { // Follow edits while the document is open.
+      if (busy) return;
+      busy = true;
+      try {
+        const info = await stat(path);
+        if (doc === mine && info.mtimeMs !== mine.mtime && Date.now() - info.mtimeMs > 250) {
+          mine.mtime = info.mtimeMs;
+          if (kind === 'html' && !source) await page.reload();
+          else await send();
+        }
+      } catch {
+      } finally {
+        busy = false;
+      }
+    }, 1000);
+    mine.timer.unref();
+  }
   // The reply being written: text pieces and tool calls, placed by their offset in the text.
   let live = null, finished = '', saved = {texts: [], ids: new Set()};
   function liveRun(run) {
@@ -370,6 +613,7 @@ export function bridge(client, out, files = {}) {
     if (!id || data.sessionKey !== key) throw Error('session');
     const messages = [];
     const typed = new Set(data.messages.filter(m => m.role === 'user' && !m.__openclaw?.importedFrom).map(content));
+    const root = await rootOf(key);
     const working = !!(info.hasActiveRun || data.inFlightRun), results = outcomes(data.messages);
     const turn = data.messages.findLastIndex(m => m.role === 'user' && content(m));
     for (const [index, m] of data.messages.entries()) {
@@ -380,7 +624,7 @@ export function bridge(client, out, files = {}) {
           continue;
       }
       const list = parts(m, results, working && index > turn), text = content(m);
-      list.push(...await localModels(text, list));
+      if (m.role === 'assistant') list.push(...await localFiles(text, list, root));
       if (!list.length) continue;
       for (const p of list)
         if (p.media?.id) known.set(p.media.id, {...p.media, key});
@@ -391,7 +635,9 @@ export function bridge(client, out, files = {}) {
         id: string(m.__openclaw?.id) || string(m.id) || `${m.role}:${m.timestamp}:${text.length}`
       });
     }
-    if (key !== selected || rev !== generation || !online) return; // Looking up model files takes a moment.
+    await noteMoves(data.messages, results, root);
+    if (key !== selected || rev !== generation || !online) return; // Looking up files takes a moment.
+    detailsSoon(older ? 100 : 700);
     const reset = !!data.windowReset || current?.id !== id;
     if (reset) current = {id, expanded: false};
     if (older && !reset) current.expanded = true;
@@ -434,8 +680,15 @@ export function bridge(client, out, files = {}) {
     });
     if (!older && live) showLive();
   }
-  async function localModels(text, list) {
+  async function localFiles(text, list, root) {
     const out = [];
+    for (const path of documentPaths(text, root)) {
+      const item = mentioned.get(path) ?? await entry(path);
+      if (!item) continue;
+      mentioned.set(path, item);
+      if (!list.some(p => p.media?.name === item.name))
+        out.push({media: {id: item.id, name: item.name, mime: mimeOf(path), doc: true, model: false, image: false, w: 0, h: 0, size: item.size}});
+    }
     for (const path of modelPaths(text)) {
       if (!modelFacts.has(path) || !modelFacts.get(path))
         modelFacts.set(path, await stat(path).then(s => s.isFile() && s.size ? s.size : 0, () => 0));
@@ -626,6 +879,10 @@ export function bridge(client, out, files = {}) {
     current = null;
     live = null;
     saved = {texts: [], ids: new Set()};
+    mentioned = new Map();
+    moved = new Map();
+    clearTimeout(detailsTimer);
+    detailsTimer = null;
     clearTimeout(timer);
     timer = null;
     if (old && old !== key) call('sessions.messages.unsubscribe', {key: old}).catch(() => {});
@@ -634,6 +891,29 @@ export function bridge(client, out, files = {}) {
   }
   async function command(m) {
     const key = string(m.key), op = m.op;
+    if (op.startsWith('page-') && page) {
+      const work = {'page-ack': page.ack, 'page-input': page.input, 'page-size': page.resize, 'page-pause': m => page.pause(!!m.on), 'page-blur': page.blur, 'page-reload': page.reload}[op];
+      await Promise.resolve(work?.(m)).catch(() => {});
+      return;
+    }
+    if (op === 'details') {
+      details = !!m.on;
+      if (details) await sendDetails().catch(() => {});
+      return;
+    }
+    if (op === 'doc') {
+      const id = string(m.id);
+      try {
+        await openDoc(m);
+      } catch (e) {
+        out({type: 'doc-error', id, reason: ['binary', 'unknown'].includes(e.message) ? e.message : e.code === 'ENOENT' ? 'missing' : 'failed'});
+      }
+      return;
+    }
+    if (op === 'doc-close') {
+      closeDoc();
+      return;
+    }
     if (op === 'model') {
       const id = string(m.id);
       try {
@@ -838,6 +1118,10 @@ export function bridge(client, out, files = {}) {
         }
         return;
       }
+      if (event === 'progressCard.changed') {
+        if ((p.sessionKey ?? p.key ?? p.card?.sessionKey ?? selected) === selected) detailsSoon(120);
+        return;
+      }
       if (event === 'talk.event') {
         const mine = dictation;
         if (!mine?.id || mine.silent || p.transcriptionSessionId !== mine.id) return;
@@ -892,15 +1176,21 @@ export function bridge(client, out, files = {}) {
   };
   return {command, callbacks};
 }
-async function main() {
+// `connect` lets tests run the whole helper against a simulated Gateway.
+export async function main(connect = localClient) {
   const out = x => process.stdout.write(JSON.stringify(x) + '\n');
   const lines = createInterface({input: process.stdin, crlfDelay: Infinity});
   let client;
   const dir = mkdtempSync(join(process.env.XDG_RUNTIME_DIR || tmpdir(), 'clanker-center-'));
-  process.on('exit', () => rmSync(dir, {recursive: true, force: true}));
+  let web;
+  process.on('exit', () => {
+    web?.close();
+    rmSync(dir, {recursive: true, force: true, maxRetries: 12, retryDelay: 40});
+  });
   for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, () => process.exit(0));
   const files = {
     dir,
+    page: out => web = pageHost(dir, out),
     async convert(from, to) {
       const script = join(dirname(fileURLToPath(import.meta.url)), 'to_glb.py');
       await run('blender', ['-b', '--factory-startup', '--disable-autoexec', '--python-exit-code', '3', '--python', script, '--', from, to],
@@ -939,7 +1229,7 @@ async function main() {
   });
   process.stdout.on('error', () => process.exit(0));
   const api = bridge({request: (...args) => client.request(...args)}, out, files);
-  client = await localClient(api.callbacks);
+  client = await connect(api.callbacks);
   lines.on('line', line => {
     try {
       void api.command(JSON.parse(line));

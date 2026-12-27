@@ -17,6 +17,17 @@ enum {
     ChatCancel,
     ChatMic,
     ChatAutoRead,
+    PanelToggle,
+    PanelDetails,
+    PanelDoc,
+    PanelMore,
+    DocClose,
+    DocCopy,
+    DocSource,
+    DocNet,
+    DocOpen,
+    DocReload,
+    DocLink,
     ChatSection = 700,
     ChatRow = 1000,
     ChatLink = 2000,
@@ -29,14 +40,18 @@ enum {
     ChatModelTool = 8100,
     ChatSpeak = 9000,
     ChatHeaderMenu = 9900,
-    ChatSteps = 10000
+    ChatSteps = 10000,
+    PanelFile = 11000,
+    PanelStep = 12000
 };
-std::vector<string> hitKeys, hitLinks, hitMedia, hitFiles, hitDecisions, hitModels, hitTools, hitSpeech, hitSteps, menuGroups;
+std::vector<string> hitKeys, hitLinks, hitMedia, hitFiles, hitDecisions, hitModels, hitTools, hitSpeech, hitSteps, hitFilesTouched, hitActivity, menuGroups;
 string menuKey; // Conversation whose group menu is open.
 string hoverLink;
 // Stable identity for a dynamic target. Updates can reorder rows between press and release.
 string target(int a) const {
     auto at = [](auto &list, int i) { return i < int(list.size()) ? list[i] : string{}; };
+    if (a >= PanelStep) return at(hitActivity, a - PanelStep);
+    if (a >= PanelFile) return at(hitFilesTouched, a - PanelFile);
     if (a >= ChatSteps) return at(hitSteps, a - ChatSteps);
     if (a >= ChatHeaderMenu) return menuSection;
     if (a >= ChatSpeak) return at(hitSpeech, a - ChatSpeak);
@@ -259,6 +274,7 @@ void recent(Box b) {
     }
 }
 #include "rich_text.inc"
+#include "panel.inc"
 void compose(Box b) {
     auto &draft = chat.draft();
     bool enabled = chat.editable();
@@ -311,8 +327,7 @@ void compose(Box b) {
         text(fit(status, b.w - 220, 12), left, b.y + 100, 12, chat.notice.empty() ? dim : accent);
     autoReadToggle(b.x + b.w, b.y + 100);
 }
-void conversations(int x, int w) {
-    int h = s.h - 109, l = std::clamp(w * 28 / 100, 240, 320);
+void roster(int x, int l, int h) {
     rosterBox = {x, 83, l, h};
     surface(rosterBox, 24, Glass::Smoke);
     heading("OpenClaw", x + 18, 116, 18);
@@ -325,7 +340,30 @@ void conversations(int x, int w) {
     chatButton({x + 15, 173, l - 30, 39}, ChatNew, chat.creating ? "Creating…" : "+  New chat",
                chat.online && chat.write && !chat.creating && chat.pending.empty(), true);
     roster({x + 10, 222, l - 17, h - 152});
-    int px = x + l + 16, pw = w - l - 16, end = px + pw, mid = px + pw / 2;
+}
+void conversations(int x, int w) {
+    int h = s.h - 109, l = std::clamp(w * 28 / 100, 240, 320);
+    // The side panel takes room from the chat, then from the list, and last covers the chat.
+    int px = x + l + 16, pw = w - l - 16, side = panelWidth(pw);
+    const bool covered = side && w - panelWidth(w) - 14 < 400;
+    const bool narrow = side && !covered && pw - side - 14 < 420;
+    if (narrow || covered) {
+        px = x;
+        pw = w;
+        side = covered ? w : panelWidth(w);
+        rosterBox = {};
+    } else
+        roster(x, l, h);
+    panelBox = panelBody = {};
+    if (side) {
+        sidePanel({px + pw - side, 83, side, h});
+        if (covered) {
+            transcriptBox = editorBox = {};
+            return;
+        }
+        pw -= side + 14;
+    }
+    const int end = px + pw, mid = px + pw / 2;
     surface({px, 83, pw, h}, 25, Glass::Smoke);
     auto row = chat.find(chat.key);
     if (!row || chat.loading) {
@@ -343,15 +381,21 @@ void conversations(int x, int w) {
             approvalCard({px + 18, s.h - 40 - card, pw - 36, card - 14});
         return;
     }
-    text(fit(row->title, pw - 322, 18, true), px + 22, 113, 18, fg, true);
-    text(fit(row->agent + "  /  " + (chat.model.empty() ? row->model : chat.model), pw - 322, 12), px + 22,
-         139, 12, ice);
+    int hx = end - 53;
+    Box panelButton{hx, 108, 34, 34};
+    bool overPanel = hit(panelButton, PanelToggle);
+    surface(panelButton, 17, side ? Glass::Selected : Glass::Clear, overPanel, pressed == PanelToggle);
+    icon("panel-right", hx + 8, 116, 18, side || overPanel ? fg : ice);
+    if (pw >= 560) {
+        chatButton({hx -= 104, 108, 96, 34}, ChatCopy, "Copy reply",
+                   std::any_of(chat.messages.begin(), chat.messages.end(), [](auto &m) { return !m.user; }));
+        chatButton({hx -= 82, 108, 74, 34}, ChatMove, "Group", chat.online && chat.write);
+    }
     if (chat.more)
-        chatButton({end - 292, 108, 86, 34}, ChatOlder, chat.fetching ? "Loading" : "Earlier",
+        chatButton({hx -= 94, 108, 86, 34}, ChatOlder, chat.fetching ? "Loading" : "Earlier",
                    !chat.fetching && chat.online);
-    chatButton({end - 115, 108, 96, 34}, ChatCopy, "Copy reply",
-               std::any_of(chat.messages.begin(), chat.messages.end(), [](auto &m) { return !m.user; }));
-    chatButton({end - 197, 108, 74, 34}, ChatMove, "Group", chat.online && chat.write);
+    text(fit(row->title, hx - px - 36, 18, true), px + 22, 113, 18, fg, true);
+    text(fit(row->agent + "  /  " + (chat.model.empty() ? row->model : chat.model), hx - px - 36, 12), px + 22, 139, 12, ice);
     divider(px + 20, 161, pw - 40);
     const int files = chipHeight(), card = approvalHeight(pw - 36);
     const int bottom = s.h - 173 - files - card;
@@ -491,7 +535,7 @@ bool chatInput(SDL_Event &e) {
 void activate(int a) {
     if (a >= ChatSection && target(a) != pressedKey)
         return;
-    if (extraAction(a))
+    if (panelAction(a) || extraAction(a))
         return;
     if (a >= ChatLink) {
         if (!openLink(pressedKey))
@@ -544,18 +588,23 @@ void activate(int a) {
         s.act(a);
 }
 bool wantsText() const override {
-    return s.live && s.page == 1 && !s.modal && !overlayOpen() && chat.focused && chat.editable();
+    return s.live && s.page == 1 && !s.modal && !overlayOpen() && (pageFocus || (chat.focused && chat.editable()));
 }
 bool poll() override {
     if (!s.live)
         return false;
     bool change = chat.pump();
     change |= pollFiles();
+    change |= pollPanel();
     return pollVoice() || change;
 }
 bool dismiss() override {
     if (s.live && s.page == 1 && !overlayOpen() && chat.dictation != Conversations::Quiet) {
         cancelDictation();
+        return true;
+    }
+    if (pageFocus && !overlayOpen()) {
+        pageFocus = false;
         return true;
     }
     bool open = overlayOpen();
