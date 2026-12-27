@@ -7,14 +7,19 @@ struct RichLine {
     string body;
     std::vector<Span> spans;
     int size = 15, height = 22, indent = 0;
-    enum { Text, Code, Quote, Rule } kind = Text;
+    enum { Text, Code, Quote, Rule, Table, Media } kind = Text;
     string marker;
+    std::vector<std::vector<RichLine>> cells{}; // Table row: wrapped lines per column.
+    std::vector<int> columns{};
+    bool head = false;
+    int media = -1, w = 0, h = 0;
 };
 struct Block {
     string source;
     bool user = false;
     std::vector<RichLine> lines;
     std::vector<string> links;
+    std::vector<Conversations::Media> media;
     int height = 0;
 };
 std::vector<Block> blocks;
@@ -81,6 +86,11 @@ void inlineText(const string &s, Block &block, RichLine &out, int base, bool mar
             i += 2;
             continue;
         }
+        // Remote pictures stay links: loading them would tell another server you read this.
+        if (markdown && s.compare(i, 2, "![") == 0 && s.find("](", i) != string::npos) {
+            ++i;
+            continue;
+        }
         if (markdown && s[i] == '[') {
             auto mid = s.find("](", i + 1);
             if (mid != string::npos && s.find('[', i + 1) >= mid) {
@@ -126,7 +136,7 @@ void inlineText(const string &s, Block &block, RichLine &out, int base, bool mar
 }
 void flow(Block &block, RichLine line, int width) {
     const char *base = line.body.c_str(), *p = base, *begin = p, *space = nullptr;
-    int w = 0, limit = std::max(40, width - line.indent);
+    float w = 0, limit = std::max(24, width - line.indent);
     size_t span = 0;
     bool first = true;
     auto emit = [&](const char *end) {
@@ -147,7 +157,7 @@ void flow(Block &block, RichLine line, int width) {
         Uint32 ch = SDL_StepUTF8(&p, nullptr);
         while (span + 1 < line.spans.size() && size_t(prev - base) >= line.spans[span].end)
             ++span;
-        int advance = glyph(ch, line.size, line.spans.empty() ? 0 : line.spans[span].font).advance;
+        float advance = glyph(ch, line.size, line.spans.empty() ? 0 : line.spans[span].font).advance;
         if (w + advance > limit && prev != begin) {
             const char *cut = space ? space : prev;
             emit(cut);
@@ -163,9 +173,9 @@ void flow(Block &block, RichLine line, int width) {
     }
     emit(p);
 }
-Block layoutBlock(string body, bool user, int width) {
-    Block block{std::move(body), user, {}, {}, 0};
-    string source = block.source;
+#include "tables.inc"
+using Part = Conversations::Part;
+void layoutText(Block &block, string source, bool user, int width) {
     std::erase(source, '\r');
     bool code = false;
     for (size_t pos = 0; pos <= source.size();) {
@@ -174,6 +184,8 @@ Block layoutBlock(string body, bool user, int width) {
         pos = end + 1;
         for (char c : raw)
             c == '\t' ? s += "    " : s += c;
+        if (!user && !code && table(block, source, pos, s, width))
+            continue;
         RichLine line;
         size_t lead = std::min(s.find_first_not_of(' '), s.size());
         if (user) {
@@ -219,6 +231,11 @@ Block layoutBlock(string body, bool user, int width) {
         }
         flow(block, std::move(line), width - (code ? 12 : 0));
     }
+}
+Block layoutBlock(const string &source, const std::vector<Part> &parts, bool user, int width) {
+    Block block{source, user, {}, {}, {}, 0};
+    for (auto &part : parts)
+        part.isMedia ? layoutMedia(block, part.media, width) : layoutText(block, part.text, user, width);
     block.height = 56;
     for (auto &line : block.lines)
         block.height += line.height;
@@ -228,6 +245,10 @@ void richLine(const Block &block, const RichLine &line, int x, int y, int width,
     int cy = y + line.height / 2, left = x + line.indent;
     if (line.kind == RichLine::Rule)
         return divider(x, cy, width);
+    if (line.kind == RichLine::Media)
+        return drawMedia(block.media[line.media], {x, y, line.w, line.h}, clip);
+    if (line.kind == RichLine::Table)
+        return drawRow(block, line, x, y, clip);
     if (line.kind == RichLine::Code)
         rect({x, y, width, line.height}, 0x05060f, 0, 125);
     if (line.kind == RichLine::Quote)
@@ -264,20 +285,36 @@ void transcript(Box b) {
         layoutWidth = b.w;
         blocks.clear();
         totalHeight = 0;
-        auto add = [&](const string &body, bool user) {
+        auto add = [&](const string &body, std::vector<Part> parts, bool user) {
+            if (parts.empty())
+                parts.push_back({body, {}, false});
+            string source;
+            for (auto &p : parts) {
+                if (p.isMedia) {
+                    auto [w, h] = pictureSize(p.media);
+                    source += "\x01" + p.media.id + "\x01" + p.media.name + "\x01" + to_string(w) + "x" + to_string(h);
+                } else
+                    source += p.text;
+            }
             size_t i = blocks.size();
-            if (i < old.size() && old[i].user == user && old[i].source == body)
+            if (i < old.size() && old[i].user == user && old[i].source == source)
                 blocks.push_back(std::move(old[i]));
             else
-                blocks.push_back(layoutBlock(body, user, b.w - 52));
+                blocks.push_back(layoutBlock(source, parts, user, b.w - 52));
             totalHeight += blocks.back().height;
         };
         for (auto &m : chat.messages)
-            add(m.body, m.user);
-        if (!chat.submitted.empty())
-            add(chat.submitted, true);
+            add(m.body, m.parts, m.user);
+        if (!chat.submitted.empty() || !chat.sentFiles.empty()) {
+            std::vector<Part> parts;
+            if (!chat.submitted.empty())
+                parts.push_back({chat.submitted, {}, false});
+            for (auto &f : chat.sentFiles)
+                parts.push_back({"", {"", f.name, "", false, 0, 0, f.size}, true});
+            add(chat.submitted, std::move(parts), true);
+        }
         if (!chat.stream.empty() && (blocks.empty() || blocks.back().source != chat.stream))
-            add(chat.stream, false);
+            add(chat.stream, {}, false);
     }
     const int total = totalHeight + (working() ? 46 : 0);
     chat.maxScroll = std::max(0, total - b.h);

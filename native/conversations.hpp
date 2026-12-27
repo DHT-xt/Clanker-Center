@@ -22,14 +22,101 @@ struct Conversations {
     struct Section {
         Str id, title;
     };
+    struct Media {
+        Str id, name, mime;
+        bool image = false;
+        int w = 0, h = 0;
+        long long size = 0;
+    };
+    struct Part {
+        Str text;
+        Media media;
+        bool isMedia = false;
+    };
     struct Message {
         Str id, body;
         bool user;
+        std::vector<Part> parts{}; // Empty means body only.
+    };
+    struct File {
+        Str path, name;
+        long long size = 0;
+        bool image = false, temporary = false;
     };
     struct Draft {
         Str text;
         size_t caret = 0;
+        std::vector<File> files{};
     };
+    struct Approval {
+        Str id, kind, title, body, warning, where, session;
+        std::vector<Str> decisions;
+        long long expires = 0;
+        Uint64 shown = 0;
+    };
+    std::vector<Approval> approvals;
+    std::vector<File> sentFiles;
+    std::map<Str, Str> mediaPath;
+    std::set<Str> mediaAsked, mediaFailed;
+    std::vector<Str> mediaOpen; // Open these in the system viewer once downloaded.
+    long long imageLimit = 6291456, fileLimit = 18874368, totalLimit = 18874368;
+    static Str trimmed(const Str &s) {
+        auto a = s.find_first_not_of(" \r\t\n"), b = s.find_last_not_of(" \r\t\n");
+        return a == Str::npos ? Str{} : s.substr(a, b - a + 1);
+    }
+    static void discard(const File &f) {
+        if (f.temporary)
+            SDL_RemovePath(f.path.c_str());
+    }
+    bool attach(const Str &target, const Str &path, bool temporary = false) {
+        auto fail = [&](const char *why) {
+            notice = why;
+            if (temporary)
+                SDL_RemovePath(path.c_str());
+            return false;
+        };
+        if (target != key || !editable())
+            return fail("Open a writable conversation before attaching files.");
+        SDL_PathInfo info{};
+        if (!SDL_GetPathInfo(path.c_str(), &info) || info.type != SDL_PATHTYPE_FILE || !info.size)
+            return fail("Only non-empty files can be attached.");
+        File f{path, path.substr(path.rfind('/') + 1), (long long)info.size, false, temporary};
+        auto ext = f.name.substr(std::min(f.name.size(), f.name.rfind('.')));
+        for (auto &c : ext)
+            c = SDL_tolower(c);
+        f.image = ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".webp" || ext == ".gif";
+        auto &files = draft().files;
+        long long total = f.size;
+        for (auto &v : files) {
+            if (v.path == path)
+                return false;
+            total += v.size;
+        }
+        if (files.size() >= 10)
+            return fail("Up to 10 files per message.");
+        if (f.size > (f.image ? imageLimit : fileLimit) || total > totalLimit)
+            return fail(f.image ? "Image is over the Gateway size limit." : "File is over the Gateway size limit.");
+        files.push_back(std::move(f));
+        notice.clear();
+        return true;
+    }
+    void fetchMedia(const Str &id) {
+        if (!id.empty() && online && !mediaPath.contains(id) && !mediaFailed.contains(id) &&
+            mediaAsked.insert(id).second)
+            request({{"op", "media"}, {"key", key}, {"id", id}});
+    }
+    void move(const Str &target, const Str &category) {
+        if (online && write && find(target))
+            request({{"op", "move"}, {"key", target}, {"category", category}});
+    }
+    void decide(const Str &id, const Str &decision) {
+        auto it = std::find_if(approvals.begin(), approvals.end(), [&](auto &a) { return a.id == id; });
+        if (!online || it == approvals.end() ||
+            std::find(it->decisions.begin(), it->decisions.end(), decision) == it->decisions.end())
+            return;
+        request({{"op", "decide"}, {"id", id}, {"kind", it->kind}, {"decision", decision}});
+        it->decisions.clear(); // One answer per request; the Gateway confirms it.
+    }
     std::vector<Session> rows;
     std::vector<Section> sections;
     std::set<Str> collapsed;
@@ -64,21 +151,32 @@ struct Conversations {
             notice = "Delivery uncertain. Check history before resending.";
         pending.clear();
         submitted.clear();
+        sentFiles.clear();
+        approvals.clear();
+        mediaAsked.clear();
+        mediaOpen.clear();
         revision++;
         queue.clear();
     }
     void shutdown() {
         if (child) {
             if (!SDL_WaitProcess(child, false, nullptr))
-                SDL_KillProcess(child, true);
+                SDL_KillProcess(child, false); // SIGTERM lets the helper remove its downloads.
             SDL_WaitProcess(child, true, nullptr);
             SDL_DestroyProcess(child);
             child = nullptr;
         }
         buffer.clear();
         queue.clear();
+        mediaPath.clear();
+        mediaFailed.clear();
     }
-    ~Conversations() { shutdown(); }
+    ~Conversations() {
+        shutdown();
+        for (auto &[_, d] : drafts)
+            for (auto &f : d.files)
+                discard(f);
+    }
     void start() {
         if (started)
             return;
@@ -116,6 +214,8 @@ struct Conversations {
         key = reveal = target;
         collapsed.erase(find(target)->section);
         since = 0;
+        mediaFailed.clear();
+        sentFiles.clear();
         submitted.clear();
         sessionId.clear();
         messages.clear();
@@ -131,11 +231,11 @@ struct Conversations {
         revision++;
         request({{"op", "select"}, {"key", key}});
     }
-    void newChat() {
+    void newChat(const Str &category = {}) {
         if (online && write && pending.empty() && !creating) {
             creating = true;
             notice.clear();
-            request({{"op", "new"}});
+            request({{"op", "new"}, {"category", category}});
         }
     }
     void older() {
@@ -145,14 +245,18 @@ struct Conversations {
         }
     }
     void send() {
-        if (!sendable() || draft().text.find_first_not_of(" \r\t\n") == Str::npos)
+        if (!sendable() || (trimmed(draft().text).empty() && draft().files.empty()))
             return;
+        Json files = Json::array();
+        for (auto &f : draft().files)
+            files.push_back(f.path);
+        sentFiles = draft().files;
         pending = key;
         submitted = draft().text;
         notice.clear();
         scroll = 0;
         revision++;
-        request({{"op", "send"}, {"key", key}, {"id", sessionId}, {"text", submitted}});
+        request({{"op", "send"}, {"key", key}, {"id", sessionId}, {"text", submitted}, {"files", files}});
     }
     void stop() {
         if (online && canStop) {
@@ -176,6 +280,11 @@ struct Conversations {
             for (auto &v : e.at("rows"))
                 rows.push_back({v.at("key"), v.at("title"), v.at("model"), v.at("agent"), v.at("active"),
                                 v.at("disabled"), v.at("updated"), v.at("section"), v.at("started")});
+            if (e.contains("limits")) {
+                imageLimit = e["limits"].at("image");
+                fileLimit = e["limits"].at("file");
+                totalLimit = e["limits"].at("total");
+            }
             sections.clear();
             for (auto &v : e.at("sections"))
                 sections.push_back({v.at("id"), v.at("title")});
@@ -190,6 +299,38 @@ struct Conversations {
             }
             return;
         }
+        if (type == "media") {
+            mediaPath[e.at("id")] = e.at("path");
+            mediaAsked.erase(e.at("id").get<Str>());
+            return;
+        }
+        if (type == "saved") {
+            notice = "Saved to " + e.at("path").get<Str>();
+            return;
+        }
+        if (type == "media-error") {
+            auto id = e.at("id").get<Str>();
+            mediaAsked.erase(id);
+            std::erase(mediaOpen, id);
+            if (e.value("op", Str{}) == "save")
+                notice = "Could not save this file.";
+            else
+                mediaFailed.insert(id);
+            return;
+        }
+        if (type == "approval") {
+            Approval a{e.at("id"),    e.at("kind"),    e.at("title"),     e.at("body"),    e.at("warning"),
+                       e.at("where"), e.at("session"), e.at("decisions"), e.at("expires"), 0};
+            if (std::none_of(approvals.begin(), approvals.end(), [&](auto &v) { return v.id == a.id; }))
+                approvals.push_back(std::move(a));
+            return;
+        }
+        if (type == "approval-end") {
+            std::erase_if(approvals, [&](auto &a) { return a.id == e.at("id").template get<Str>(); });
+            if (!e.at("applied").get<bool>())
+                notice = "This request was already answered elsewhere.";
+            return;
+        }
         if (type == "created") {
             creating = false;
             open(k);
@@ -197,11 +338,30 @@ struct Conversations {
         }
         if (type == "error") {
             auto op = e.value("op", Str{});
+            if (op == "attach") {
+                pending.clear();
+                submitted.clear();
+                sentFiles.clear();
+                revision++;
+                notice = "An attachment could not be read. Nothing was sent.";
+                return;
+            }
+            if (op == "decide") {
+                // Never guess an outcome; the official UI still has the request.
+                std::erase_if(approvals, [](auto &a) { return a.decisions.empty(); });
+                notice = "Decision not confirmed. Check approvals in OpenClaw.";
+                return;
+            }
+            if (op == "move") {
+                notice = "Could not move the conversation.";
+                return;
+            }
             if (!k.empty() && k != key && op != "send")
                 return;
             if (op == "send") {
                 pending.clear();
                 submitted.clear();
+                sentFiles.clear();
                 revision++;
                 notice = "Send not confirmed. Check history before trying again.";
             } else if (op == "new") {
@@ -222,8 +382,11 @@ struct Conversations {
             canStop = e.at("canStop");
             active = true;
             since = now();
-            if (draft().text == submitted)
+            if (draft().text == submitted) {
+                for (auto &f : draft().files)
+                    discard(f);
                 draft() = {};
+            }
             selectAll = false;
             scroll = 0;
             revision++;
@@ -268,7 +431,22 @@ struct Conversations {
             focused = !disabled;
         std::vector<Message> batch;
         for (auto &m : e.at("messages"))
-            batch.push_back({m.at("id"), m.at("text"), m.at("user")});
+{
+            Message msg{m.at("id"), m.at("text"), m.at("user")};
+            if (m.contains("parts"))
+                for (auto &p : m["parts"]) {
+                    Part part;
+                    if (p.contains("media")) {
+                        auto &v = p["media"];
+                        part.isMedia = true;
+                        part.media = {v.at("id"), v.at("name"), v.at("mime"), v.at("image"),
+                                      v.at("w"),  v.at("h"),    v.at("size")};
+                    } else
+                        part.text = p.at("text");
+                    msg.parts.push_back(std::move(part));
+                }
+            batch.push_back(std::move(msg));
+        }
         if (older) {
             std::set<Str> seen;
             for (auto &m : messages)
@@ -282,10 +460,16 @@ struct Conversations {
                 messages.erase(match, messages.end());
                 messages.insert(messages.end(), batch.begin(), batch.end());
             }
-            if (!submitted.empty() && pending.empty() &&
+            if ((!submitted.empty() || !sentFiles.empty()) && pending.empty() &&
                 std::any_of(batch.rbegin(), batch.rend(),
-                            [&](auto &m) { return m.user && m.body == submitted; }))
+                            [&](auto &m) {
+                                auto media = std::count_if(m.parts.begin(), m.parts.end(),
+                                                           [](auto &p) { return p.isMedia; });
+                                return m.user && m.body == trimmed(submitted) && media >= int(sentFiles.size());
+                            })) {
                 submitted.clear();
+                sentFiles.clear();
+            }
         }
         revision++;
     }

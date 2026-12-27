@@ -91,18 +91,18 @@ def headline(jup):
             x+=126
         mask=mask.crop(mask.getbbox());w,h=mask.size;y,x=np.mgrid[:h,:w];v=y/h
         a=mix(rgb('FFFDF2'),rgb('B9BEEA'),v);a+=((v<.51-.09*np.sin(x*.025))[...,None])*13
-        out=image(a);out.putalpha(mask);return out.resize((276,39),L)
+        out=image(a);out.putalpha(mask);return out.resize((1104,156),L)
     f=ImageFont.truetype('/usr/share/fonts/noto/NotoSerif-Medium.ttf',146)
     mask=Image.new('L',(1850,254));d=ImageDraw.Draw(mask);d.text((14,-6),'Welcome',font=f,fill=255);mask=mask.crop(mask.getbbox());w,h=mask.size
     out=Image.new('RGBA',(w+20,h+22))
     for x,y,c in [(10,15,'#30102f'),(10,10,'#45b9b0'),(1,6,'#bd477d'),(5,1,'#ffe3ef')]:out.paste(c,(x,y,x+w,y+h),mask)
-    return out.resize((313,45),L)
+    return out.resize((1252,180),L)
 
 def badge(p,jup):
     b=p.crop((113,1270,899,1440) if jup else (28,1250,991,1444));a=np.asarray(b).astype('f');
     if jup:alpha=smooth((a.max(2)-40)/65)
     else:alpha=smooth((a[:,:,0]-37)/34)
-    out=image(a);out.putalpha(image(alpha*255));return out.resize((160,35),L)
+    out=image(a);out.putalpha(image(alpha*255));return out.resize((640,140),L)
 
 def tint(src,jup,chart=False):
     a=np.asarray(src.convert('RGBA')).astype('f');h,w=a.shape[:2];y,x=np.mgrid[:h,:w]
@@ -120,4 +120,4 @@ for jup,folder in enumerate(('pso','jupiter')):
     skybox=sky(1680,1050,jup);skybox.save(path/'sky.png');skybox.filter(ImageFilter.GaussianBlur(12)).resize((840,525)).save(path/'frost.png')
     banner(p,jup).save(path/'hero.png');badge(p,jup).save(path/'badge.png');headline(jup).save(path/'welcome.png')
     for i in range(3):tint(Image.open('../proj%d.png'%i),jup).save(path/('proj%d.png'%i))
-    for i in range(2):tint(Image.open('../glass/trend%d.png'%i),jup,True).resize((664,180),L).save(path/('trend%d.png'%i))
+    for i in range(2):tint(Image.open('../glass/trend%d.png'%i),jup,True).save(path/('trend%d.png'%i))

@@ -165,6 +165,7 @@ struct UI {
     UI(SDL_Renderer *r, State &s) : r(r), s(s) {}
     virtual bool wantsText() const { return false; }
     virtual bool poll() { return false; }
+    virtual bool dismiss() { return false; }
     virtual bool animated() const { return false; }
     virtual void draw() = 0;
     virtual void event(SDL_Event &) = 0;

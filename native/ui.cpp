@@ -4,8 +4,15 @@
 #include <cctype>
 #include <cstring>
 #include <functional>
+#include <deque>
+#include <filesystem>
+#include <mutex>
+#include <turbojpeg.h>
+#include <webp/decode.h>
+#include <unistd.h>
 #include <ft2build.h>
 #include FT_FREETYPE_H
+#include FT_OUTLINE_H
 #include <cmath>
 #include <map>
 using Color = unsigned;
@@ -13,11 +20,13 @@ constexpr Color fg = 0xf6f5ff;
 #include "glass.hpp"
 struct Glyph {
     SDL_Texture *t;
-    int x, y, w, h, advance;
+    int x, y, w, h; // Physical pixels
+    float advance;  // Layout units
+    bool color;
 };
 class Native : public UI {
     FT_Library ft{};
-    FT_Face face[4]{}; // Regular, bold, display, mono
+    FT_Face face[4]{}, fallback[3]{}; // Regular, bold, display, mono; symbols and emoji
     Color dim{}, ice{}, accent{};
     string art;
     void setStyle() {
@@ -27,8 +36,9 @@ class Native : public UI {
         ice = s.jupiter ? 0x88e7e0 : 0xc5c8ff;
         accent = s.jupiter ? 0xffb6d7 : 0xe2e2fc;
     }
-    std::map<long, Glyph> glyphs;
-    std::map<string, SDL_Texture *> images;
+    std::map<Uint64, Glyph> glyphs;
+    std::map<string, SDL_Texture *> images, sized;
+    float scale = 1; // Physical pixels per layout unit
     std::vector<std::pair<Box, int>> hits;
     int mx = -1, my = -1, pressed = 0;
     int hitModal = 0;
@@ -65,84 +75,7 @@ class Native : public UI {
         }
         SDL_RenderGeometry(r, nullptr, vs, 81, ix, n);
     }
-    SDL_Texture *texture(const string &name) {
-        auto &t = images[name];
-        if (!t) {
-            auto png = SDL_LoadPNG(("assets/" + name + ".png").c_str());
-            if (!png)
-                throw std::runtime_error(name);
-            t = SDL_CreateTextureFromSurface(r, png);
-            SDL_SetTextureBlendMode(t, SDL_BLENDMODE_BLEND);
-            SDL_DestroySurface(png);
-        }
-        return t;
-    }
-    void image(const string &name, int x, int y, int w = 19, int h = 19) {
-        auto t = texture(name);
-        SDL_FRect d{float(x), float(y), float(w), float(h)};
-        SDL_RenderTexture(r, t, nullptr, &d);
-    }
-    Glyph &glyph(Uint32 ch, int size, int font) {
-        long key = ch + ((long)(4 * size + font) << 22);
-        if (glyphs.contains(key))
-            return glyphs.at(key);
-        auto f = face[font];
-        FT_Set_Pixel_Sizes(f, 0, size);
-        FT_Load_Char(f, ch, FT_LOAD_RENDER | FT_LOAD_TARGET_LIGHT);
-        auto g = f->glyph;
-        auto b = g->bitmap;
-        SDL_Texture *t = nullptr;
-        if (b.width && b.rows) {
-            std::vector<Uint32> data(b.width * b.rows);
-            for (unsigned y = 0; y < b.rows; y++)
-                for (unsigned x = 0; x < b.width; x++)
-                    data[y * b.width + x] = 0xffffffu | (Uint32(b.buffer[y * b.pitch + x]) << 24);
-            t = SDL_CreateTexture(r, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STATIC, b.width, b.rows);
-            SDL_UpdateTexture(t, nullptr, data.data(), b.width * 4);
-            SDL_SetTextureBlendMode(t, SDL_BLENDMODE_BLEND);
-        }
-        return glyphs[key] = {t,           g->bitmap_left,        g->bitmap_top, int(b.width),
-                              int(b.rows), int(g->advance.x >> 6)};
-    }
-    void text(string str, int x, int cy, int sz = 14, Color c = fg, int font = 0, int align = 0) {
-        auto ptr = str.c_str();
-        if (align) {
-            int width = 0;
-            while (*ptr)
-                width += glyph(SDL_StepUTF8(&ptr, nullptr), sz, font).advance;
-            x -= width / align;
-            ptr = str.c_str();
-        }
-        while (*ptr) {
-            auto &g = glyph(SDL_StepUTF8(&ptr, nullptr), sz, font);
-            if (g.t) {
-                SDL_SetTextureColorMod(g.t, c >> 16, c >> 8, c);
-                SDL_FRect d{float(x + g.x), float(cy + std::round(sz * .36) - g.y), float(g.w), float(g.h)};
-                SDL_RenderTexture(r, g.t, nullptr, &d);
-            }
-            x += g.advance;
-        }
-    }
-    void heading(string label, int x, int y, int size) {
-        // Keep body copy at full width; only display type is tracked and condensed.
-        const bool deco = !s.jupiter;
-        const int px = deco ? size + 2 : size;
-        const float scale = deco ? .76f : 1.f;
-        if (deco)
-            for (auto &c : label) c = std::toupper((unsigned char)c);
-        float left = x;
-        auto ptr = label.c_str();
-        while (*ptr) {
-            auto &g = glyph(SDL_StepUTF8(&ptr, nullptr), px, deco ? 0 : 2);
-            if (g.t) {
-                Color c = deco ? fg : 0xffdeed;
-                SDL_SetTextureColorMod(g.t, c >> 16, c >> 8, c);
-                SDL_FRect dst{left + g.x * scale, float(y + std::round(px * .35) - g.y), g.w * scale, float(g.h)};
-                SDL_RenderTexture(r, g.t, nullptr, &dst);
-            }
-            left += g.advance * scale + (deco ? 1.45f : 0.f);
-        }
-    }
+#include "sharp.inc"
     void switchButton(Box b) {
         bool hot = hit(b, SwitchTheme);
         surface(b, 20, Glass::Clear, hot, pressed == SwitchTheme);
@@ -180,9 +113,10 @@ class Native : public UI {
         }
     }
     bool prepareBackdrop() {
-        if (!layers[0] || layers[0]->w != s.w || layers[0]->h != s.h) {
+        const int pw = std::lround(s.w * scale), ph = std::lround(s.h * scale);
+        if (!layers[0] || layers[0]->w != pw || layers[0]->h != ph) {
             releaseBackdrop();
-            int w = s.w, h = s.h;
+            int w = pw, h = ph;
             for (auto &layer : layers) {
                 layer = SDL_CreateTexture(r, SDL_PIXELFORMAT_RGBA8888, SDL_TEXTUREACCESS_TARGET, w, h);
                 if (!layer) {
@@ -197,7 +131,7 @@ class Native : public UI {
             SDL_SetTextureBlendMode(layers.back(), SDL_BLENDMODE_BLEND);
         }
         if (!SDL_SetRenderTarget(r, layers.front())) return false;
-        SDL_SetRenderScale(r, 1, 1);
+        SDL_SetRenderScale(r, scale, scale);
         SDL_SetRenderDrawColor(r, 0, 0, 0, 255);
         SDL_RenderClear(r);
         return true;
@@ -214,11 +148,9 @@ class Native : public UI {
         }
         glass.draw(r, b, k, kind, nullptr, s.w, s.h, x, y, hot && !drawingBackdrop, down && !drawingBackdrop);
     }
-    void icon(string key, int x, int y, int size = 18, Color tint = fg) {
-        auto t = texture(key);
-        SDL_SetTextureColorModFloat(t, ((tint >> 16) & 255) / 160.f, ((tint >> 8) & 255) / 171.f,
-                                    (tint & 255) / 188.f);
-        image(key, x, y, size, size);
+    void icon(const string &key, int x, int y, int size = 18, Color tint = fg) {
+        SDL_FColor c{((tint >> 16) & 255) / 160.f, ((tint >> 8) & 255) / 171.f, (tint & 255) / 188.f, 1};
+        image(key, x, y, size, size, &c);
     }
     void divider(int x, int y, int w) { rect({x, y, w, 1}, ice, 0, 33); }
     void roundButton(Box b, int act, string name) {
@@ -246,9 +178,9 @@ class Native : public UI {
         int w = s.side(), left = s.compact ? 10 : 17, mid = s.compact ? 44 : 119;
         surface({left, 17, w - 8, s.h - 34}, 30, Glass::Smoke);
         if (s.compact)
-            image("eclipse/clanker-38", 25, 33, 38, 38);
+            image("eclipse/clanker", 25, 33, 38, 38);
         else {
-            image("eclipse/clanker-41", 31, 32, 41, 41);
+            image("eclipse/clanker", 31, 32, 41, 41);
             text("Clanker", 77, 52, 18, fg, true);
             text("Center", 152, 52, 18, accent);
             text("WORKSPACE", 39, 92, 10, ice, true);
@@ -264,6 +196,10 @@ class Native : public UI {
             icon(icons[i], s.compact ? 34 : 41, y + 10, 20, sel ? fg : dim);
             if (!s.compact) {
                 text(nav[i], 72, y + 20, 14, sel ? 0xffffff : 0xe2e0f2, sel);
+                if (i == 1 && s.live && !chat.approvals.empty()) {
+                    rect({w - 40, y + 9, 24, 22}, accent, 11);
+                    text(to_string(chat.approvals.size()), w - 28, y + 20, 12, 0x16152e, true, 2);
+                }
                 if (i == 2 || i == 3) {
                     rect({w - 40, y + 9, 24, 22}, ice, 11, 36);
                     text(i == 2 ? "4" : to_string(s.todo()), w - 28, y + 20, 12, ice, true, 2);
@@ -468,25 +404,43 @@ class Native : public UI {
         if (FT_New_Face(ft, "/usr/share/fonts/noto/NotoSansMono-Regular.ttf", 0, &face[3]) &&
             FT_New_Face(ft, fonts[0], 0, &face[3]))
             throw std::runtime_error("Mono font");
+        // Optional: a missing file only means those symbols stay blank.
+        const char *extra[] = {"NotoSansSymbols2-Regular.ttf", "NotoSansSymbols-Regular.ttf", "NotoColorEmoji.ttf"};
+        for (int i = 0; i < 3; i++)
+            if (FT_New_Face(ft, (string("/usr/share/fonts/noto/") + extra[i]).c_str(), 0, &fallback[i]))
+                fallback[i] = nullptr;
         SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND);
     }
     ~Native() {
         releaseBackdrop();
         SDL_SetCursor(SDL_GetDefaultCursor());
         SDL_DestroyCursor(pointer);
+        releaseSized();
+        releasePictures();
         for (auto f : face)
             FT_Done_Face(f);
+        for (auto f : fallback)
+            if (f) FT_Done_Face(f);
         FT_Done_FreeType(ft);
-        for (auto &[_, g] : glyphs)
-            SDL_DestroyTexture(g.t);
         for (auto &[_, t] : images)
             SDL_DestroyTexture(t);
     }
     void draw() override {
         if (s.live) chat.start();
+        float now = 1, unused;
+        SDL_GetRenderScale(r, &now, &unused);
+        if (now != scale) {
+            // Lettering and artwork are cached at exact screen pixels.
+            releaseSized();
+            scale = now;
+            laidOut = -1;
+            layoutWidth = 0;
+        }
+        ++frame;
         hitPage = s.page;
         hitKeys.clear();
         hitLinks.clear();
+        hitMedia.clear();
         hoverLink.clear();
         for (auto &row : chat.rows) hitKeys.push_back(row.key);
         setStyle();
@@ -494,7 +448,8 @@ class Native : public UI {
         hand = false;
         if (hitModal != s.modal) pressed = 0;
         hitModal = s.modal;
-        drawingBackdrop = s.modal != 0;
+        if (s.page != 1 || s.modal) menuKey.clear();
+        drawingBackdrop = s.modal || !menuKey.empty();
         auto *previous = SDL_GetRenderTarget(r);
         const bool capture = s.modal && prepareBackdrop();
         sidebar();
@@ -506,6 +461,7 @@ class Native : public UI {
         else
             dashboard(x, w);
         drawingBackdrop = false;
+        if (!menuKey.empty()) groupMenu();
         if (capture) {
             // Repeated 2:1 filtering avoids bright, aliased fragments of labels.
             bool ready = true;

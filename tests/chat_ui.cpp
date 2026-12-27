@@ -177,6 +177,141 @@ int main(int argc, char **argv) {
         view->fixedTick = 24000 + 240;
         s.jupiter = true;
         draw("build/gateway-check/chat-jupiter.png");
+        // A maximized 1080p window: fractional scale, so lettering must match physical pixels.
+        const string dir = "build/gateway-check/", root = std::filesystem::current_path().string() + "/";
+        SDL_SetWindowSize(w, 1876, 998);
+        SDL_SyncWindow(w);
+        int pw = 0, ph = 0;
+        SDL_GetRenderOutputSize(r, &pw, &ph);
+        assert(pw == 1876 && ph == 998);
+        const float k = 998 / 900.f;
+        SDL_SetRenderScale(r, k, k);
+        s.w = std::lround(pw / k);
+        s.h = std::lround(ph / k);
+        draw();
+        assert(view->scale == k);
+        for (auto &[key, g] : view->glyphs)
+            if (g.t) assert(g.t->w == g.w && g.t->h == g.h);
+        auto saved = chat.messages;
+        auto pic = [&](const char *id, const char *name, const char *mime, const char *file) {
+            chat.mediaPath[id] = file ? root + dir + file : root + "README.md";
+            return Conversations::Part{"", {id, name, mime, true, 0, 0, 0}, true};
+        };
+        chat.messages = {
+            {"a", "", true, {{"Here is the reference and the data.", {}, false}, pic("jpg", "ref.jpg", "image/jpeg", "sample.jpg")}},
+            {"b", "", false,
+             {{"## Results 🟢\nBoth versions, side by side ✅\n\n| Card | VRAM | Notes |\n|:--|--:|---|\n"
+               "| Card A | 8 GB | The smaller card, fine for the interface and **small** models |\n"
+               "| Card B | 24 GB | See [the specs](https://www.nvidia.com/) or `nvidia-smi` |\n\nPreview:", {}, false},
+              pic("webp", "render.webp", "image/webp", "sample.webp"),
+              pic("bad", "broken.png", "image/png", nullptr),
+              {"", {"zip", "assets.zip", "application/zip", false, 0, 0, 3342256}, true}}}};
+        chat.revision++;
+        chat.active = false;
+        for (int i = 0; i < 8; ++i) { // Only visible pictures load, and sizes settle after decoding.
+            chat.scroll = i < 4 ? 99999 : 0;
+            draw(i == 3 ? (dir + "media-top.png").c_str() : nullptr);
+        }
+        assert(view->pictures.at("jpg").texture && view->pictures.at("webp").texture && view->pictures.at("bad").failed);
+        assert(chat.attach("0", root + dir + "sample.jpg") && chat.attach("0", root + "README.md"));
+        assert(!chat.attach("0", root + dir + "sample.jpg") && !chat.attach("0", root + "native") && !chat.attach("other", root + "README.md"));
+        chat.notice.clear();
+        draw((dir + "media.png").c_str());
+        // An inert child lets requests queue up for inspection. Nothing reaches OpenClaw.
+        const char *idle[] = {"sleep", "60", nullptr};
+        chat.child = SDL_CreateProcess(idle, true);
+        std::vector<string> files;
+        view->openFile = [&](const string &path) { files.push_back(path); return true; };
+        auto media = [&](const string &id) {
+            for (size_t i = 0; i < view->hitMedia.size(); ++i)
+                if (view->hitMedia[i] == id) return clickAction(Native::ChatMedia + int(i));
+            abort();
+        };
+        media("webp");
+        view->pollFiles();
+        assert(files.size() == 1 && files[0].ends_with("sample.webp"));
+        media("zip");
+        assert(chat.queue.find("\"op\":\"save\"") != string::npos);
+        chat.queue.clear();
+        clickAction(Native::ChatDetach);
+        assert(chat.draft().files.size() == 1);
+        // Editing text must not lose attachments.
+        chat.draft().text = "abc";
+        chat.draft().caret = 3;
+        chat.selectAll = true;
+        SDL_Event key{};
+        key.type = SDL_EVENT_KEY_DOWN;
+        key.key.key = SDLK_BACKSPACE;
+        view->event(key);
+        assert(chat.draft().text.empty() && chat.draft().files.size() == 1);
+        draw();
+        clickAction(Native::ChatSend);
+        assert(chat.pending == "0" && chat.queue.find("README.md") != string::npos);
+        chat.receive({{"type", "error"}, {"op", "attach"}, {"key", "0"}, {"code", "attachment"}});
+        assert(chat.pending.empty() && chat.draft().files.size() == 1);
+        chat.queue.clear();
+        chat.notice.clear();
+        draw();
+        clickAction(Native::ChatDetach);
+        // Group menu: blocks what is behind it, Escape closes it, choosing a group sends one move.
+        for (auto &[box, a] : view->hits)
+            if (a == Native::ChatRow + 1) {
+                SDL_Event e{};
+                e.type = SDL_EVENT_MOUSE_BUTTON_UP;
+                e.button.button = SDL_BUTTON_RIGHT;
+                e.button.x = box.x + 80;
+                e.button.y = box.y + 20;
+                view->event(e);
+                break;
+            }
+        assert(view->menuKey == "1");
+        draw((dir + "menu.png").c_str());
+        assert(!has(Native::ChatRow) && !has(Native::ChatSend) && !view->wantsText());
+        assert(view->dismiss() && !view->dismiss());
+        view->openMenu("1", 400, 300);
+        draw();
+        clickAction(Native::ChatMenu + 2);
+        assert(chat.queue.find("\"category\":\"Ideas\"") != string::npos && chat.queue.find("\"key\":\"1\"") != string::npos);
+        chat.queue.clear();
+        clickAction(Native::ChatSectionNew + 1);
+        assert(chat.creating && chat.queue.find("\"category\":\"Clanker Center\"") != string::npos);
+        chat.creating = false;
+        chat.queue.clear();
+        // Approvals: a fresh card ignores clicks and a long command must be read first.
+        auto ask = [&](const char *id, string body) {
+            chat.receive({{"type", "approval"}, {"id", id}, {"kind", "exec"}, {"title", "Run this command?"}, {"body", body},
+                          {"warning", ""}, {"where", "main  /  gateway"}, {"session", "0"},
+                          {"decisions", {"allow-once", "allow-always", "deny"}}, {"expires", chat.now() + 1500000}});
+        };
+        ask("short", "cmake --build build --target native_ui -j4");
+        draw();
+        clickAction(Native::ChatDecide + 1);
+        assert(chat.queue.empty());
+        SDL_Delay(520);
+        draw((dir + "approval.png").c_str());
+        clickAction(Native::ChatDecide + 1);
+        assert(chat.queue.find("\"decision\":\"allow-once\"") != string::npos && chat.queue.find("\"id\":\"short\"") != string::npos);
+        chat.queue.clear();
+        chat.receive({{"type", "approval-end"}, {"id", "short"}, {"applied", true}});
+        assert(chat.approvals.empty());
+        string script;
+        for (int i = 0; i < 30; ++i) script += "echo line " + to_string(i) + "\n";
+        ask("long", script + "rm -rf /tmp/example");
+        draw();
+        assert(has(Native::ChatDecide) && !has(Native::ChatDecide + 1));
+        view->approvalScroll = 999;
+        draw();
+        draw();
+        assert(has(Native::ChatDecide + 1));
+        chat.approvals.clear();
+        chat.messages = saved;
+        chat.revision++;
+        s.page = 0;
+        draw((dir + "home.png").c_str());
+        s.jupiter = false;
+        draw((dir + "home-pso.png").c_str());
+        s.page = 1;
+        draw();
         chat.active = false;
         chat.rows[4].active = false;
         draw();

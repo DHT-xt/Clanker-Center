@@ -22,7 +22,7 @@ int main(int argc, char **argv) try {
     }
     auto window = SDL_CreateWindow(
         (string("Clanker Center   —   ") + variant + "   •   Vulkan").c_str(), s.w, s.h,
-        SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | ((test || frames) ? SDL_WINDOW_HIDDEN : 0));
+        SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | ((test || frames) ? SDL_WINDOW_HIDDEN : 0));
     must(window);
 #ifndef DEMO_B
     // The compositor may use the desktop entry instead of the SDL window icon.
@@ -47,7 +47,10 @@ int main(int argc, char **argv) try {
             w = tw;
             h = th;
         }
-        scale = std::min({w / 1120.f, h / 780.f, std::max(1.f, std::min(w / 1420.f, h / 900.f))});
+        // Size controls in desktop units, then draw them with every physical pixel available.
+        const float density = tw ? 1.f : std::max(1.f, SDL_GetWindowPixelDensity(window));
+        const float dw = w / density, dh = h / density;
+        scale = density * std::min({dw / 1120.f, dh / 780.f, std::max(1.f, std::min(dw / 1420.f, dh / 900.f))});
         int lw = std::lround(w / scale), lh = std::lround(h / scale);
         if (lw != s.w || lh != s.h) {
             s.w = lw;
@@ -78,6 +81,8 @@ int main(int argc, char **argv) try {
                 return;
             }
 #endif
+            if (k == SDLK_ESCAPE && ui->dismiss())
+                return;
             if (k == SDLK_ESCAPE) {
                 s.act(s.modal ? Close : Page);
                 return;

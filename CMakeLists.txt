@@ -13,7 +13,9 @@ endfunction()
 
 demo(native_ui native/ui.cpp)
 find_package(nlohmann_json REQUIRED)
-target_link_libraries(native_ui PRIVATE Freetype::Freetype nlohmann_json::nlohmann_json)
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(PICTURES REQUIRED IMPORTED_TARGET libturbojpeg libwebp)
+target_link_libraries(native_ui PRIVATE Freetype::Freetype nlohmann_json::nlohmann_json PkgConfig::PICTURES)
 
 option(BUILD_REFERENCE "Include the RmlUi comparison demo" ON)
 if(BUILD_REFERENCE)
