@@ -208,8 +208,7 @@ void speechButton(const string &id, int x, int cy, Box clipTo) {
     int action = ChatSpeak + int(hitSpeech.size()) - 1;
     Box b{x, cy - 11, 24, 22};
     bool hot = hit(overlap(b, clipTo), action);
-    if (hot)
-        surface(b, 11, Glass::Clear, true, pressed == action);
+    glow(b, 11, hot, pressed == action);
     if (preparing)
         spinner(x + 12, cy);
     else

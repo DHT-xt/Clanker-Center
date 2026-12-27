@@ -136,13 +136,14 @@ int main() {
     // Paused means still, and the app can go back to sleep.
     assert(view->animated() && view->cadence() > 32);
     s.act(Motion);
+    for (int i = 0; i < 25; ++i) view->fixedTick += 40, draw();
     auto a = draw();
     view->fixedTick += 4000;
     auto b = draw();
     assert(!view->animated() && !changed(a.get(), b.get(), {0, 0, s.w, s.h}));
     s.act(Motion);
-    s.act(Search);
-    draw();
+    s.act(Review); // A dialog holds the sky still.
+    for (int i = 0; i < 25; ++i) view->fixedTick += 40, draw();
     assert(!view->animated());
     s.act(Close);
     const string memory = "build/style-check/style.txt";

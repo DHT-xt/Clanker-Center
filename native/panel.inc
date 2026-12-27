@@ -41,8 +41,7 @@ void showDoc(const string &id, const string &name, bool source = false, bool net
 bool roundTool(int x, int y, int action, const char *art, const char *hint, bool on = false, bool enabled = true) {
     Box b{x, y, 30, 30};
     bool over = enabled && hit(b, action);
-    if (over || on)
-        surface(b, 15, on ? Glass::Selected : Glass::Clear, over, pressed == action);
+    on ? surface(b, 15, Glass::Selected, over, pressed == action) : glow(b, 15, over, pressed == action);
     icon(art, x + 7, y + 7, 16, !enabled ? dim : over || on ? fg : ice);
     if (over)
         panelHint = hint;
@@ -154,8 +153,7 @@ void detailsView(Box b) {
                     const int action = PanelFile + int(hitFilesTouched.size()) - 1;
                     Box row{b.x + 8, y, b.w - 16, 42};
                     bool over = hit(overlap(row, b), action), here = chat.doc.open && chat.doc.id == f.id;
-                    if (over || here)
-                        surface(row, 12, here ? Glass::Selected : Glass::Clear, over, pressed == action);
+                    here ? surface(row, 12, Glass::Selected, over, pressed == action) : glow(row, 12, over, pressed == action);
                     if (over)
                         panelHint = f.path;
                     const int tools = fileButtons(f.id, f.view, x + w + 6, y + 21, b, false) - 2;
@@ -386,8 +384,7 @@ void sidePanel(Box b) {
     auto tab = [&](const string &label, int w, int action, bool on, int inset) {
         Box t{x, b.y + 12, w, 32};
         bool over = hit(t, action);
-        if (on || over)
-            surface(t, 14, on ? Glass::Selected : Glass::Clear, over, pressed == action);
+        on ? surface(t, 14, Glass::Selected, over, pressed == action) : glow(t, 14, over, pressed == action);
         text(fit(label, w - 22 - inset, 13, on), x + 12, t.y + 16, 13, on ? fg : dim, on);
         x += w + 6;
     };

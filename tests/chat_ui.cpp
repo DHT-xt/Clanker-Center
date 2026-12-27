@@ -101,11 +101,11 @@ int main(int argc, char **argv) {
         s.act(Search);
         draw();
         assert(!view->wantsText());
-        click(940, 40);
-        assert(s.theme == State::Pso && !view->themeMenu && s.modal == Search);
+        clickAction(Close); // A click outside only closes the search.
+        assert(s.theme == State::Pso && !view->themeMenu && !s.modal);
         s.act(Close);
         draw();
-        click(940, 40);
+        clickAction(SwitchTheme);
         assert(view->themeMenu && !view->wantsText());
         clickAction(Theme + State::Jupiter);
         assert(s.theme == State::Jupiter && !view->themeMenu && chat.draft().text == "Olá, ação 123\n");
@@ -516,6 +516,7 @@ int main(int argc, char **argv) {
         chat.active = false;
         chat.rows[4].active = false;
         draw();
+        for (int k = 0; k < 25; ++k) view->fixedTick += 40, draw(); // Let highlights finish.
         assert(!view->animated());
         chat.draft().text = "Olá!";
         chat.draft().caret = 5;

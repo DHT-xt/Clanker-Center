@@ -84,6 +84,8 @@ int main(int argc, char **argv) try {
     auto dispatch = [&](SDL_Event e) {
         if (e.type == SDL_EVENT_QUIT || e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED)
             run = false;
+        if (s.modal == Search && ui->searchInput(e))
+            return;
         if (e.type == SDL_EVENT_KEY_DOWN) {
             auto k = e.key.key;
 #ifndef DEMO_B
@@ -177,7 +179,12 @@ int main(int argc, char **argv) try {
         render("learning");
         click(249, 32);
         check(s.compact, "menu");
-        click(1190, 32);
+        SDL_Event open{};
+        open.type = SDL_EVENT_KEY_DOWN;
+        open.key.key = SDLK_K;
+        open.key.mod = SDL_KMOD_CTRL;
+        dispatch(open);
+        render();
         check(s.modal == Search, "search");
         SDL_Event e{};
         e.type = SDL_EVENT_TEXT_INPUT;

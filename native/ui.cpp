@@ -97,6 +97,7 @@ class Native : public UI {
     }
 #include "sharp.inc"
 #include "ascii.inc"
+#include "motion.inc"
     bool themeMenu = false;
     int lookPage = 0;
     void themeButton(Box b) {
@@ -171,18 +172,20 @@ class Native : public UI {
         return true;
     }
     void surface(Box b, int k, Glass::Kind kind, bool hot = false, bool down = false) {
-        if (ascii()) return softSurface(b, k, kind, hot && !drawingBackdrop, down && !drawingBackdrop);
+        const float heat = kind == Glass::Smoke || kind == Glass::Hero || kind == Glass::Modal ? 0 : warmth(b, hot);
+        down &= !drawingBackdrop;
+        if (ascii()) return softSurface(b, k, kind, heat, down);
         if (kind == Glass::Well) kind = Glass::Clear;
         // Glass also reacts to pointer proximity outside the control's bounds.
-        const int x = drawingBackdrop ? -1 : mx, y = drawingBackdrop ? -1 : my;
+        const float lamp = drawingBackdrop ? 0 : lightOn;
         bool hero = kind == Glass::Hero, backed = hero || kind == Glass::Smoke || kind == Glass::Modal;
         if (backed) {
             for (int i = 1; i <= 5; i++)
                 rect({b.x - i, b.y + i, b.w + 2 * i, b.h + i}, 0x00020b, k + i, 14);
             auto *map = kind == Glass::Modal ? layers.back() : texture(art + (hero ? "hero" : "frost"));
-            if (map) glass.draw(r, b, k, kind, map, s.w, s.h, x, y);
+            if (map) glass.draw(r, b, k, kind, map, s.w, s.h, lightX, lightY, lamp);
         }
-        glass.draw(r, b, k, kind, nullptr, s.w, s.h, x, y, hot && !drawingBackdrop, down && !drawingBackdrop);
+        glass.draw(r, b, k, kind, nullptr, s.w, s.h, lightX, lightY, lamp, heat, down);
     }
     void icon(const string &key, int x, int y, int size = 18, Color tint = fg) {
         SDL_FColor c{((tint >> 16) & 255) / 160.f, ((tint >> 8) & 255) / 171.f, (tint & 255) / 188.f, 1};
@@ -237,8 +240,7 @@ class Native : public UI {
             bool sel = i == s.page;
             Box b{s.compact ? 22 : 28, y, s.compact ? 44 : w - 30, 40};
             bool over = hit(b, Page + i);
-            if (over || sel)
-                surface(b, 20, sel ? Glass::Selected : Glass::Clear, over, pressed == Page + i);
+            sel ? surface(b, 20, Glass::Selected, over, pressed == Page + i) : glow(b, 20, over, pressed == Page + i);
             icon(icons[i], s.compact ? 34 : 41, y + 10, 20, sel ? fg : dim);
             if (!s.compact) {
                 text(nav[i], 72, y + 20, 14, sel ? 0xffffff : 0xe2e0f2, sel);
@@ -280,21 +282,15 @@ class Native : public UI {
         }
         roundButton({w + 16, 22, 40, 40}, Collapse, "panel");
         heading(nav[s.page], w + 72, 42, 23);
-        themeButton({s.w - 441, 22, 168, 40});
-        Box search{s.w - 260, 22, 232, 40};
-        surface(search, 20, Glass::Well, hit(search, Search), pressed == Search);
-        icon("search", search.x + 16, 33, 18, ice);
-        text("Search workspace", search.x + 43, 42, 13, dim);
-        rect({s.w - 88, 31, 48, 22}, ice, 9, 34);
-        text("Ctrl K", s.w - 64, 42, 11, fg, false, 2);
+        themeButton({s.w - 196, 22, 168, 40});
+        searchPrompt();
     }
     void row(int p, int i, Box b, bool full) {
         const auto &e = items[p][i];
         int x = b.x + 12, y = b.y + b.h / 2, right = b.x + b.w - 12;
         int action = s.rowAction(p, i);
         bool over = hit(b, action);
-        if (over)
-            surface(b, 15, Glass::Clear, false, pressed == action);
+        glow(b, 15, over, pressed == action);
         if (p == 4) {
             if (ascii()) thumbnail(i, {x, y - 19, 49, 38});
             else image(art + "proj" + to_string(i), x, y - 19, 49, 38);
@@ -341,8 +337,7 @@ class Native : public UI {
         int dest = Page + (full ? 0 : p);
         Box link{right - 78, b.y + 16, 84, 32};
         bool hot = hit(link, dest);
-        if (hot)
-            surface(link, 16, Glass::Clear, true, pressed == dest);
+        glow(link, 16, hot, pressed == dest);
         text(full ? "Back" : "View all", right - 21, b.y + 32, 13, hot ? fg : ice, false, 1);
         icon("next", right - 16, b.y + 24, 16, ice);
         int rh = full ? 74 : (b.h - 66) / count;
@@ -417,33 +412,15 @@ class Native : public UI {
         else list(1, lowerRight);
     }
     void dialog() {
+        if (s.modal == Search) return terminal();
         rect({0, 0, s.w, s.h}, 0x010614, 0, 168);
-        int h = s.modal == Search ? 376 : 258, x = (s.w - 500) / 2, y = (s.h - h) / 2;
+        const int h = 258, x = (s.w - 500) / 2, y = (s.h - h) / 2;
         surface({x, y, 500, h}, 28, Glass::Modal);
         heading(s.title(), x + 28, y + 39, 20);
         roundButton({x + 440, y + 20, 38, 38}, Close, "close");
-        if (s.modal == Search) {
-            surface({x + 24, y + 73, 452, 42}, 21, Glass::Well, true);
-            icon("search", x + 37, y + 85, 18, dim);
-            text(s.query.empty() ? "Type to search..." : s.query, x + 66, y + 94, 15,
-                 s.query.empty() ? dim : fg);
-            int i = 0;
-            for (auto &[a, t] : s.results()) {
-                int top = y + 128 + i++ * 44;
-                Box b{x + 24, top, 452, 42};
-                bool hot = hit(b, a);
-                if (hot || i == 1)
-                    surface(b, 18, i == 1 ? Glass::Selected : Glass::Clear, hot);
-                text(t, x + 40, top + 21);
-                icon("next", x + 442, top + 13, 16, dim);
-            }
-            if (!i)
-                text("No results", x + 38, y + 153, 14, dim);
-        } else {
-            text(s.description(), x + 28, y + 99, 16);
-            text(s.hint(), x + 28, y + 136, 14, s.modal == Review && s.revealed ? ice : dim);
-            primary(x + 28, y + 190, s.cta(), s.ctaAction(), 197);
-        }
+        text(s.description(), x + 28, y + 99, 16);
+        text(s.hint(), x + 28, y + 136, 14, s.modal == Review && s.revealed ? ice : dim);
+        primary(x + 28, y + 190, s.cta(), s.ctaAction(), 197);
     }
 
 #include "chat_view.inc"
@@ -499,6 +476,8 @@ class Native : public UI {
             layoutWidth = 0;
         }
         ++frame;
+        beginMotion();
+        if (s.modal != Search) searchOpen = false;
         hitPage = s.page;
         hitKeys.clear();
         hitLinks.clear();

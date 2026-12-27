@@ -68,10 +68,14 @@ void workingLine(int x, int cy) {
         text("·  " + elapsed(Conversations::now() - chat.since), x + 40 + measure(label, 13), cy, 13, dim);
 }
 int cadence() const override { // Characters move in steps; only live content needs more frames.
+    if (easing)
+        return 12;
+    if (s.modal == Search)
+        return 120; // The cursor blinks.
     return ascii() && !(s.page == 1 && (modelsMoving || (pageShown() && SDL_GetTicks() - pageMoved < 700))) ? 66 : 32;
 }
 bool animated() const override {
-    if (ascii() && !s.paused && !s.modal)
+    if (easing || s.modal == Search || (ascii() && !s.paused && !s.modal))
         return true;
     if (!s.live || s.modal || s.page > 1)
         return false;

@@ -187,6 +187,7 @@ struct UI {
     virtual bool wantsText() const { return false; }
     virtual bool poll() { return false; }
     virtual bool dismiss() { return false; }
+    virtual bool searchInput(SDL_Event &) { return false; } // Lets a view run its own search field.
     virtual bool animated() const { return false; }
     virtual int cadence() const { return 32; } // Milliseconds between frames while something moves
     virtual void draw() = 0;

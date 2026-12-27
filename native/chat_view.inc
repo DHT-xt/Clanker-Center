@@ -47,7 +47,9 @@ enum {
     PanelFile = 11000,
     PanelStep = 12000,
     FilePreview = 13000,
-    FileSave = 14000
+    FileSave = 14000,
+    SearchFrame = 14999,
+    SearchPick = 15000
 };
 std::vector<string> hitKeys, hitLinks, hitMedia, hitFiles, hitDecisions, hitModels, hitTools, hitSpeech, hitSteps, hitFilesTouched, hitActivity, hitPreview, hitSave, menuGroups;
 string menuKey; // Conversation whose group menu is open.
@@ -55,6 +57,8 @@ string hoverLink;
 // Stable identity for a dynamic target. Updates can reorder rows between press and release.
 string target(int a) const {
     auto at = [](auto &list, int i) { return i < int(list.size()) ? list[i] : string{}; };
+    if (a >= SearchPick) return a - SearchPick < int(found.size()) ? found[a - SearchPick].key() : string{};
+    if (a == SearchFrame) return {};
     if (a >= FileSave) return at(hitSave, a - FileSave);
     if (a >= FilePreview) return at(hitPreview, a - FilePreview);
     if (a >= PanelStep) return at(hitActivity, a - PanelStep);
@@ -168,8 +172,7 @@ void chatRow(Box b, int i, bool home, Box clip) {
     const auto &row = chat.rows[i];
     int action = ChatRow + i;
     bool selected = !home && chat.key == row.key, over = chat.online && hit(overlap(b, clip), action);
-    if (selected || over)
-        surface(b, 15, selected ? Glass::Selected : Glass::Clear, over, pressed == action);
+    selected ? surface(b, 15, Glass::Selected, over, pressed == action) : glow(b, 15, over, pressed == action);
     int l = b.x + 12, y = b.y + b.h / 2;
     if (home) {
         icon("chat", l, y - 10, 20, ice);
@@ -199,23 +202,19 @@ void sectionHeader(Box b, int i, Box clip) {
             ++count;
             busy |= row.active;
         }
-    bool over = hit(overlap(b, clip), ChatSection + i);
-    if (over)
-        surface(b, 12, Glass::Clear, true, pressed == ChatSection + i);
-    int cy = b.y + b.h / 2, cx = b.x + 14;
+    const int cy = b.y + b.h / 2, cx = b.x + 14;
+    const bool named = section.id.starts_with("category:"), add = (named || section.id == "ungrouped") && chat.online && chat.write;
+    const Box plus{b.x + b.w - 28, cy - 13, 26, 26};
+    // One highlight at a time: the header rests while the pointer is on its button.
+    const bool over = hit(overlap(b, clip), ChatSection + i) && !(add && plus.has(mx, my));
+    glow(b, 12, over, pressed == ChatSection + i);
     for (int k = 0; k < 5; ++k)
         closed ? rect({cx - 2 + k, cy - 4 + k, 1, 9 - 2 * k}, ice) : rect({cx - 4 + k, cy - 2 + k, 9 - 2 * k, 1}, ice);
     text(fit(section.title, b.w - 104, 13, true), b.x + 27, cy, 13, count ? fg : dim, true);
     if (busy && closed)
         spinner(b.x + b.w - 66, cy);
-    const bool named = section.id.starts_with("category:"), add = named || section.id == "ungrouped";
-    if (add && chat.online && chat.write) {
-        Box plus{b.x + b.w - 28, cy - 13, 26, 26};
-        bool hot = hit(overlap(plus, clip), ChatSectionNew + i);
-        if (hot)
-            surface(plus, 13, Glass::Clear, true, pressed == ChatSectionNew + i);
-        icon("plus", plus.x + 6, cy - 7, 14, hot ? fg : dim);
-    }
+    if (add)
+        addButton(plus, ChatSectionNew + i, true, clip, true);
     text(to_string(count), b.x + b.w - 36, cy, 12, dim, false, 1);
 }
 void roster(Box b) {
@@ -282,6 +281,7 @@ void recent(Box b) {
 }
 #include "rich_text.inc"
 #include "panel.inc"
+#include "search.inc"
 void compose(Box b) {
     auto &draft = chat.draft();
     bool enabled = chat.editable();
@@ -290,9 +290,7 @@ void compose(Box b) {
     bool canAttach = enabled && chat.online && chat.write;
     micButton({b.x, b.y + 42, 36, 36});
     Box clip{b.x, b.y + 1, 36, 36};
-    bool hot = canAttach && hit(clip, ChatAttach);
-    surface(clip, 18, Glass::Clear, hot, pressed == ChatAttach);
-    icon("plus", clip.x + 9, clip.y + 9, 18, canAttach ? (hot ? fg : ice) : dim);
+    addButton(clip, ChatAttach, canAttach, clip, false);
     editorBox = {b.x + 46, b.y, b.w - 148, 80};
     bool over = enabled && hit(editorBox, ChatEdit);
     surface(editorBox, 17, Glass::Well, over || chat.focused);
@@ -542,6 +540,12 @@ bool chatInput(SDL_Event &e) {
 void activate(int a) {
     if (a >= ChatSection && target(a) != pressedKey)
         return;
+    if (a == SearchFrame)
+        return;
+    if (a >= SearchPick) {
+        const auto chosen = found[a - SearchPick];
+        return openFound(chosen);
+    }
     if (a == SwitchTheme) {
         const bool open = themeMenu;
         closeOverlays();

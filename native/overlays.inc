@@ -42,8 +42,7 @@ Box panel(int x, int y, int w, int h) {
 }
 void menuItem(Box b, int action, const string &label, const char *art, bool danger = false, bool enabled = true) {
     bool over = enabled && hit(b, action);
-    if (over)
-        surface(b, 12, Glass::Clear, true, pressed == action);
+    glow(b, 12, over, pressed == action);
     Color c = !enabled ? dim : danger ? 0xff9aa8 : fg;
     icon(art, b.x + 11, b.y + 8, 16, c);
     text(label, b.x + 38, b.y + 16, 14, c);
@@ -69,8 +68,7 @@ void chatMenu() {
     for (int i = 0; i < n; ++i) {
         Box item{b.x + 8 + i / room * 230, b.y + 38 + i % room * 34, 226, 32};
         bool here = row->section == menuGroups[i], over = hit(item, ChatMenu + i);
-        if (over || here)
-            surface(item, 12, here ? Glass::Selected : Glass::Clear, over, pressed == ChatMenu + i);
+        here ? surface(item, 12, Glass::Selected, over, pressed == ChatMenu + i) : glow(item, 12, over, pressed == ChatMenu + i);
         text(fit(titles[i], 170, 14), item.x + 12, item.y + 16, 14, fg);
         if (here)
             icon("check", item.x + 200, item.y + 8, 16, ice);
@@ -118,14 +116,13 @@ void largeModel() {
 }
 void lookMenu() {
     shield();
-    Box b = panel(s.w - 441, 68, 292, 46 + State::Looks * 56 + 46);
+    Box b = panel(s.w - 320, 68, 292, 46 + State::Looks * 56 + 46);
     text("Interface style", b.x + 18, b.y + 22, 12, dim, true);
     int y = b.y + 38;
     for (int i = 0; i < State::Looks; ++i, y += 56) {
         Box item{b.x + 8, y, b.w - 16, 52};
         const bool over = hit(item, Theme + i), here = s.theme == i;
-        if (over || here)
-            surface(item, 14, here ? Glass::Selected : Glass::Clear, over, pressed == Theme + i);
+        here ? surface(item, 14, Glass::Selected, over, pressed == Theme + i) : glow(item, 14, over, pressed == Theme + i);
         swatch(item.x + 14, item.y + 17, i);
         text(State::lookName[i], item.x + 46, item.y + 18, 14, fg, true);
         text(State::lookNote[i], item.x + 46, item.y + 37, 12, dim);

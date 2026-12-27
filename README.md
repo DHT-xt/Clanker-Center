@@ -29,10 +29,10 @@ Open **Conversations** (or a recent chat on Overview), then select a session or 
 
 ## Try it
 
-- In **A**, the button beside search opens the list of interface styles: **PSO J318.5**, **Jupiter** and **ASCII Void**. Changing keeps tasks, the chart period and the sidebar state intact, and the choice is remembered for the next launch. The same menu pauses the animation. Close any open dialog first.
+- In **A**, the button at the top right opens the list of interface styles: **PSO J318.5**, **Jupiter** and **ASCII Void**. Changing keeps tasks, the chart period and the sidebar state intact, and the choice is remembered for the next launch. The same menu pauses the animation. Close any open dialog first.
 - Click **Start review**, **Show answer**, then **Next question**. `Esc` dismisses the dialog or returns to Overview.
 - Check tasks, switch the graph between **7 days** and **30 days**, and collapse the sidebar.
-- Press `Ctrl+K`, type `Harbor`, then press `Enter`. Keys `1`–`7` switch pages.
+- Press `Ctrl+K` or click the prompt at the top centre. Search works like a terminal: type part of a chat, page, file, style or command, choose with the arrow keys, wheel or mouse, press `Enter` to open, `Tab` to complete, `Esc` to close. Accents are optional. Try `void` to change the style. Keys `1`–`7` switch pages.
 - Resize the window. Both apps request Vulkan explicitly and never fall back to OpenGL.
 
 ## Build on Linux
@@ -61,7 +61,7 @@ This folder is a local Git repository on `main`, with a tag for each milestone a
 
 All styles share the same controls and layout. **PSO J318.5-22** uses cut corners, a silver-violet palette, condensed capitals and a geometric wordmark. **Jupiter** uses a luminous aurora, rounded tinted glass, teal and rose details and Noto Serif Medium headings (Noto Sans fallback). The button beside **Start review** or `Space` pauses the stars. In these two styles animation runs only on Overview, and stops in dialogs.
 
-**ASCII Void** is black soft UI: raised and sunken shapes lit from the top left, ordinary white lettering, and every effect drawn with printable ASCII characters. Stars, falling stars, edge light, pointer ripples, the ringed planet, chart, progress bars and activity marks are computed live in `native/ascii.inc`; it uses no image files. It animates on every page at about 15 frames per second and stops when paused, minimized or behind a dialog. `tests/styles.cpp` covers all styles (compile it like `tests/chat_ui.cpp`, into `build/check-styles`).
+**ASCII Void** is black soft UI: raised and sunken shapes lit from the top left, ordinary white lettering, and every effect drawn with printable ASCII characters. Stars, falling stars, edge light, pointer ripples, the ringed planet, chart, progress bars and activity marks are computed live in `native/ascii.inc`; it uses no image files. It animates on every page at about 15 frames per second and stops when paused, minimized or behind a dialog. `tests/hover.cpp` checks that highlights ease in and out (`native/motion.inc`) and covers search (`native/search.inc`); `tests/styles.cpp` covers all styles (compile it like `tests/chat_ui.cpp`, into `build/check-styles`).
 
 - Poster artwork: NASA/JPL-Caltech, [Visions of the Future](https://www.jpl.nasa.gov/galleries/visions-of-the-future/), PSO J318.5-22 and Jupiter. The supplied PNGs in `assets/visions/` are the sources for the panoramic crops and sidebar lettering. The prototype is not affiliated with NASA.
 - `assets/visions/prepare.py` builds the PNGs with Pillow, NumPy and Noto Serif Medium. The generator is not needed to run the app. `native/glass.hpp` draws the faceted or curved surfaces, and `native/ui.cpp` handles the display type, switching control and input isolation. The original gear remains in `assets/eclipse/`.

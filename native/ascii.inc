@@ -191,7 +191,28 @@ void softEdge(Box b, float radius, float reach, float light, float dark, bool su
     }
     SDL_RenderGeometry(r, nullptr, v, 2 * n, ix, c);
 }
-void softSurface(Box b, int k, Glass::Kind kind, bool hot, bool down) {
+// Slow rings spreading from the pointer.
+void ripple(float distance, float strength, float &v, float &alpha) {
+    const float k = strength * (.5f + .5f * std::sin(distance * .2f - float(spaceTime) * 3.2f));
+    v = std::max(v, k * .7f);
+    alpha = std::max(alpha, k * .16f);
+}
+void softGlow(Box b, int k, float strength, bool down) {
+    const float radius = std::min({15.f, float(k), b.w * .5f, b.h * .5f});
+    softShape(b, radius, down ? 0x0c0c0e : 0x29292d, down ? 0x161618 : 0x19191c, .95f * strength);
+    const auto &g = sheet(8);
+    field(g, b, [&](int col, int row, float x, float y) {
+        float nx, ny, v = 0, alpha = 0;
+        if (edgeDistance(b, radius, x, y, nx, ny) > -3)
+            return;
+        const float toward = std::hypot(x - lightX, y - lightY);
+        ripple(toward, strength * lightOn * smooth(1 - toward / 110), v, alpha);
+        if (v > .1f)
+            put(g, shade(v), col * g.w, row * g.h, alpha);
+    });
+    flush(g);
+}
+void softSurface(Box b, int k, Glass::Kind kind, float hot, bool down) {
     if (b.w < 4 || b.h < 4)
         return;
     const bool panel = kind == Glass::Smoke || kind == Glass::Hero || kind == Glass::Modal;
@@ -205,12 +226,12 @@ void softSurface(Box b, int k, Glass::Kind kind, bool hot, bool down) {
         softEdge(b, radius, reach, panel ? .17f : .2f, .95f, false);
         const float body = kind == Glass::Hero ? .5f : kind == Glass::Smoke ? .9f : 1.f;
         if (kind == Glass::Ice)
-            softShape(b, radius, hot ? 0x3c3c41 : 0x303034, 0x131315, 1);
+            softShape(b, radius, blend(0x34343a, 0x4a4a51, hot), blend(0x1c1c1f, 0x303035, hot), 1);
         else
-            softShape(b, radius, panel ? 0x151517 : hot ? 0x242427 : 0x1b1b1e, panel ? 0x0a0a0c : 0x0c0c0e, body);
+            softShape(b, radius, panel ? 0x151517 : blend(0x1b1b1e, 0x29292d, hot), panel ? 0x0a0a0c : blend(0x0c0c0e, 0x18181b, hot), body);
     }
     const auto &g = sheet(panel ? 9 : 8);
-    const float px = drawingBackdrop ? -1e4f : mx, py = drawingBackdrop ? -1e4f : my;
+    const float px = lightX, py = lightY, lamp = drawingBackdrop ? 0.f : lightOn;
     const int beat = int(spaceTime * 5);
     // Light catches the raised side as characters, thinning out with distance.
     const float band = panel ? 13.f : 8.f;
@@ -218,11 +239,11 @@ void softSurface(Box b, int k, Glass::Kind kind, bool hot, bool down) {
     field(g, area, [&](int col, int row, float x, float y) {
         float nx, ny;
         const float d = edgeDistance(b, radius, x, y, nx, ny);
-        const float toward = std::sqrt((x - px) * (x - px) + (y - py) * (y - py)), near = smooth(1 - toward / (panel ? 150.f : 90.f));
+        const float toward = std::sqrt((x - px) * (x - px) + (y - py) * (y - py)), near = lamp * smooth(1 - toward / (panel ? 150.f : 90.f));
         float v = 0, alpha = 0;
         if (!sunken && d > 1.5f && d < band) {
             const float lit = (-nx - ny) * .70711f, fall = 1 - d / band;
-            v = std::max(0.f, lit) * fall * .62f + near * fall * .75f;
+            v = std::max(0.f, lit) * fall * .62f + near * fall * .45f;
             v *= .72f + .5f * noise(col, row, beat + int(noise(col, row) * 40));
             alpha = .16f + .5f * v;
         } else if (sunken && d < -1 && d > -9) {
@@ -242,11 +263,8 @@ void softSurface(Box b, int k, Glass::Kind kind, bool hot, bool down) {
                 v = std::max(v, .1f + k * .6f);
                 alpha = std::max(alpha, .05f + k * .15f);
             }
-            if (hot) { // Ripples spread from the pointer.
-                const float ring = .5f + .5f * std::sin(toward * .22f - float(spaceTime) * 7), k = near * ring;
-                v = std::max(v, k * .8f);
-                alpha = std::max(alpha, k * .2f);
-            }
+            if (hot > .01f)
+                ripple(toward, near * hot, v, alpha);
         }
         if (v > .1f)
             put(g, shade(v), col * g.w, row * g.h, alpha);

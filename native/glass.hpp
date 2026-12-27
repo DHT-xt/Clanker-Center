@@ -56,7 +56,7 @@ class Glass {
     }
     enum Kind { Smoke, Hero, Clear, Selected, Ice, Modal, Well }; // Well: a field to type in
     void draw(SDL_Renderer *r, Box b, float radius, Kind kind, SDL_Texture *map, int width, int height,
-              int mx, int my, bool hover = false, bool pressed = false) {
+              float mx, float my, float presence, float hover = 0, bool pressed = false, float opacity = 1) {
         bool hero = kind == Hero, back = kind == Smoke || kind == Modal;
         if (deco) radius = back || hero ? 13.f : 7.f;
         float depth = std::min(11.f, radius * .83f);
@@ -64,8 +64,8 @@ class Glass {
             float u = (x - b.x) / b.w, v = (y - b.y) / b.h;
             float bend = square(unit(1.f - inset / depth));
             float proximity = 0;
-            if (mx >= 0 && my >= 0)
-                proximity = 1.f / (1.f + square((x - mx) / 89.f) + square((y - my) / 89.f));
+            if (presence > 0)
+                proximity = presence / (1.f + square((x - mx) / 89.f) + square((y - my) / 89.f));
             float tx = u, ty = v;
             if (back) {
                 tx = (x - nx * bend * 16 + (u - .5f) * -5.f) / width;
@@ -97,15 +97,19 @@ class Glass {
                 } else if (hero) {
                     col = {.72f, .73f, 1, .07f * spec * bend};
                 } else {
-                    col = {.58f, .58f, .89f, (pressed ? .33f : hover ? .23f : .11f) + light};
+                    col = {.58f, .58f, .89f, (pressed ? .33f : .11f + .12f * hover) + light};
                 }
                 if (band >= 5)
                     col = {.80f, .81f, 1, unit(.28f + .38f * spec + proximity * .42f + .25f * (kind == Ice))};
             } else {
                 if (kind == Ice) {
                     col = {.43f + .21f * diagonal + .15f * spec * bend, .93f - .15f * u + .08f * bend,
-                           .86f + .13f * u, pressed ? .76f : .98f};
-                    if (hover) col.r += .19f;
+                           .86f + .13f * u, .98f};
+                    // Brighter when hovered, deeper when pressed, always solid.
+                    const float lift = pressed ? -.13f : .07f * hover;
+                    col.r = unit(col.r + lift);
+                    col.g = unit(col.g + lift);
+                    col.b = unit(col.b + lift);
                 } else if (kind == Selected) {
                     col = {.20f + .24f * u, .81f - .25f * u, .79f + .17f * u,
                            .31f + .14f * (1 - u) + .19f * bend + proximity * .13f};
@@ -115,7 +119,7 @@ class Glass {
                 } else if (hero) {
                     col = {.72f, .88f, 1, .002f + spec * bend * .15f};
                 } else {
-                    col = {.63f + .17f * spec, .81f, .96f, (pressed ? .26f : hover ? .19f : .075f) + shine};
+                    col = {.63f + .17f * spec, .81f, .96f, (pressed ? .26f : .075f + .115f * hover) + shine};
                 }
                 if (band >= 5) {
                     float a = (back || hero ? .17f : .11f) + .53f * spec + .44f * proximity +
@@ -123,6 +127,7 @@ class Glass {
                     col = {1 - .42f * u, .61f + .36f * u, .90f, kind == Ice ? .88f : unit(a)};
                 }
             }
+            col.a *= opacity;
             if (band == 6)
                 col.a = 0;
             return SDL_Vertex{{x, y}, col, {unit(tx), unit(ty)}};
