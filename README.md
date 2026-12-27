@@ -1,0 +1,45 @@
+# Clanker Center — UI lab
+
+**A — Native UI** is the primary prototype. Open `A-Native.desktop` or run `./A-Native.sh`. The interface is built in C++23 with custom controls, layout, hit testing and drawing. SDL3 handles input, windows and rendering through its Vulkan backend. FreeType rasterizes the lettering. No Qt or third-party widget toolkit is involved.
+
+**B — RmlUi** is the previous flat design, kept in English for comparison. Open `B-RmlUi.desktop` or run `./B-RmlUi.sh`. Edit `rmlui/dashboard.rcss` and restart B to try a style change without recompiling. A small adapter uses SDL3's built-in PNG loader instead of SDL_image. RmlUi 6.3 is vendored under `vendor/` with its license (https://github.com/mikke89/RmlUi, tag 6.3).
+
+**A now connects to the existing local OpenClaw Gateway.** Conversations and the three recent chats on Overview are live. Actual messages can trigger tools, change files and incur the usual model costs, just as they can in OpenClaw. Projects, tasks, learning and statistics remain examples. B is still entirely offline.
+
+## OpenClaw integration
+
+Open **Conversations** (or a recent chat on Overview), then select a session or use **New chat** for the main agent. Use the mouse wheel over either column to scroll. **Earlier** retrieves another history page. **Latest** returns to the bottom. **Copy reply** copies the latest saved assistant text. Enter sends; Shift+Enter inserts a line break. Drafts live only in memory, separately per session. Stop targets only a run started through this client, never an arbitrary active session. If delivery is uncertain, check the transcript before retrying. Offline history remains visible until exit.
+
+- `gateway/bridge.mjs` runs as a private Node helper using the installed OpenClaw SDK. Tested with OpenClaw 2026.12.18, Gateway protocol 4. The helper uses local loopback only, through the configured port, and never starts or stops the Gateway. It requests operator.read and operator.write, not admin or approvals. No token, transcript file or database is copied into this project. `CLANKER_OPENCLAW_ROOT` may point to a trusted local package root if the default installation paths differ. Node must be on PATH.
+- The native UI uses non-blocking SDL subprocess streams with JSON lines. Only explicit actions create chats or send text. No outbound channel delivery (`deliver: false`); no automatic replay of uncertain sends. The selected thread is subscribed through `sessions.messages.subscribe`, refreshed through `chat.history`, and addressed by key and session ID. The roster is filtered to direct local chats in the first 200 sessions and split into the same groups, in the same saved order, as the Control UI (`sessions.groups.list`). Click a group header to collapse it; that state lasts until exit. Groups are read-only here. No tool output, hidden reasoning or approval prompts are rendered. Use the official Control UI for approvals, attachments, model management and advanced interactions. Replies render links, bold, inline code, code blocks, headings, lists and quotes; tables and images are not rendered. Only http and https links open, in the default browser, and the status line shows the real address on hover. While a run is active the transcript shows an animated claw with the elapsed time, and the session row shows a spinner (`native/activity.inc`, `native/rich_text.inc`). The claw silhouette in `assets/claw/` comes from OpenClaw (MIT).
+- `./A-Native.sh --test` and `--frames` keep the demo fixtures and do not load personal data. `node tests/bridge.test.mjs` exercises write operations against a fake transport. `tests/chat_ui.cpp` is a separate UI check: compile with `c++ -std=c++23 -fno-access-control -Icommon -Inative tests/chat_ui.cpp $(pkg-config --libs --cflags sdl3 freetype2) -o build/check-chat`. Create `build/gateway-check` first. With no arguments it uses fixtures; pass an existing direct WebChat session key with a non-empty transcript to run a read-only integration test. It does not post a prompt.
+- The first chat version, without groups or links, is in `snapshots/chat-v1.tar.gz`. Restore the pre-integration demo from `snapshots/visions-ui.tar.gz` in a **separate** directory, not on top of active work.
+
+## Try it
+
+- In **A**, use **Switch to Jupiter** / **Switch to PSO** beside search to compare the two looks on the same page. Switching keeps tasks, the chart period and the sidebar state intact. Close any open dialog first. Each launch starts in PSO mode.
+- Click **Start review**, **Show answer**, then **Next question**. `Esc` dismisses the dialog or returns to Overview.
+- Check tasks, switch the graph between **7 days** and **30 days**, and collapse the sidebar.
+- Press `Ctrl+K`, type `Harbor`, then press `Enter`. Keys `1`–`7` switch pages.
+- Resize the window. Both apps request Vulkan explicitly and never fall back to OpenGL.
+
+## Build on Linux
+
+Use CMake, Ninja, a C++23 compiler, SDL3 3.4+, FreeType, nlohmann_json, a Vulkan driver, and Noto Sans Regular and Bold under `/usr/share/fonts/noto/`. Keep the build folder directly under the project root. The artwork ships with the demos; the Python art generators are not required to run them.
+
+```sh
+cmake -S . -B build -GNinja -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j 8
+./A-Native.sh --test
+./B-RmlUi.sh --test
+```
+
+For a stand-alone native build without RmlUi, configure with `-DBUILD_REFERENCE=OFF`. Tests need an active display. They use hidden windows, send simulated input, and capture the actual Vulkan output in `previews/`. They are not performance benchmarks. The original Portuguese sources and images are archived in `snapshots/original-ui-pt.tar.gz`.
+
+## Native UI art direction — Visions test
+
+The two temporary skins share the same controls and layout. **PSO J318.5-22** uses cut corners, a silver-violet palette, condensed capitals and a geometric wordmark. **Jupiter** uses a luminous aurora, rounded tinted glass, teal and rose details and Noto Serif Medium headings (Noto Sans fallback). The button beside **Start review** or `Space` pauses the stars. Animation stops in dialogs and other sections.
+
+- Poster artwork: NASA/JPL-Caltech, [Visions of the Future](https://www.jpl.nasa.gov/galleries/visions-of-the-future/), PSO J318.5-22 and Jupiter. The supplied PNGs in `assets/visions/` are the sources for the panoramic crops and sidebar lettering. The prototype is not affiliated with NASA.
+- `assets/visions/prepare.py` builds the PNGs with Pillow, NumPy and Noto Serif Medium. The generator is not needed to run the app. `native/glass.hpp` draws the faceted or curved surfaces, and `native/ui.cpp` handles the display type, switching control and input isolation. The original gear remains in `assets/eclipse/`.
+- The previous Eclipse UI with the black hole and mathematical wave is archived in `snapshots/eclipse.tar.gz`. Extract to a **separate** folder to compare versions. The RmlUi reference design has not changed.

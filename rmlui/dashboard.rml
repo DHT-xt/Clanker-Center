@@ -1,0 +1,21 @@
+<rml>
+<head>
+  <title>Clanker Center</title>
+  <link type="text/rcss" href="dashboard.rcss"/>
+</head>
+<body>
+  <div id="menu"></div>
+  <div id="main">
+    <div id="bar" class="flex">
+      <div class="square click" action="1"><img src="../assets/panel.png" width="20" height="20"/></div>
+      <div class="divider"></div><div id="crumb"></div><div class="grow"></div>
+      <div class="muted">B / RmlUi</div><div class="dot"></div><div class="muted">Vulkan</div>
+      <div id="search" class="flex click" action="2">
+        <img src="../assets/search.png" width="16" height="16"/><div>Search</div><div class="grow"></div><div class="small">Ctrl K</div>
+      </div>
+    </div>
+    <div id="workspace"></div>
+  </div>
+  <div id="layer"></div>
+</body>
+</rml>

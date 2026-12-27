@@ -1,0 +1,6 @@
+# Build output and generated captures
+/build/
+/build-native/
+/previews/
+# Archives from before this repository; kept on disk only
+/snapshots/

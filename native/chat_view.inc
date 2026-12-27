@@ -1,0 +1,453 @@
+// Included in Native: reuse the same renderer, text atlas, theme and hit-test layer.
+Conversations chat;
+enum {
+    ChatRefresh = 500,
+    ChatNew,
+    ChatEdit,
+    ChatSend,
+    ChatStop,
+    ChatOlder,
+    ChatBottom,
+    ChatCopy,
+    ChatSection = 700,
+    ChatRow = 1000,
+    ChatLink = 2000
+};
+std::vector<string> hitKeys, hitLinks;
+string hoverLink;
+// Stable identity for a dynamic target. Updates can reorder rows between press and release.
+string target(int a) const {
+    auto at = [](auto &list, int i) { return i < int(list.size()) ? list[i] : string{}; };
+    if (a >= ChatLink) return at(hitLinks, a - ChatLink);
+    if (a >= ChatRow) return at(hitKeys, a - ChatRow);
+    if (a >= ChatSection && a - ChatSection < int(chat.sections.size())) return chat.sections[a - ChatSection].id;
+    return {};
+}
+static Box overlap(Box a, Box b) {
+    int x = std::max(a.x, b.x), y = std::max(a.y, b.y);
+    return {x, y, std::max(0, std::min(a.x + a.w, b.x + b.w) - x),
+            std::max(0, std::min(a.y + a.h, b.y + b.h) - y)};
+}
+#include "activity.inc"
+string pressedKey;
+int hitPage = 0;
+Box rosterBox{}, transcriptBox{}, editorBox{};
+struct Line {
+    size_t start, end;
+    int width;
+};
+std::vector<Line> editing;
+int editorLine = 0;
+int measure(const string &str, int size, int font = 0) {
+    int w = 0;
+    auto p = str.c_str();
+    while (*p)
+        w += glyph(SDL_StepUTF8(&p, nullptr), size, font).advance;
+    return w;
+}
+string fit(const string &value, int width, int size, bool bold = false) {
+    if (measure(value, size, bold) <= width)
+        return value;
+    const char *p = value.c_str();
+    int left = width - measure("…", size, bold);
+    while (*p) {
+        const char *prev = p;
+        left -= glyph(SDL_StepUTF8(&p, nullptr), size, bold).advance;
+        if (left < 0)
+            return string(value.c_str(), prev) + "…";
+    }
+    return value;
+}
+std::vector<Line> wrap(const string &str, int limit, int size) {
+    std::vector<Line> result;
+    const char *base = str.c_str(), *p = base, *begin = p, *space = nullptr;
+    int w = 0, beforeSpace = 0;
+    while (*p) {
+        auto prev = p;
+        Uint32 ch = SDL_StepUTF8(&p, nullptr);
+        int a = ch == '\n' ? 0 : glyph(ch, size, false).advance;
+        if (ch == '\n' || (w + a > limit && prev != begin)) {
+            auto end = prev;
+            if (ch != '\n') {
+                if (space) {
+                    end = p = space;
+                    w = beforeSpace;
+                } else
+                    p = prev;
+            }
+            result.push_back({size_t(begin - base), size_t(end - base), w});
+            begin = p;
+            space = nullptr;
+            w = 0;
+            continue;
+        }
+        w += a;
+        if (ch == ' ') {
+            space = p;
+            beforeSpace = w;
+        }
+    }
+    result.push_back({size_t(begin - base), str.size(), w});
+    return result;
+}
+void chatButton(Box b, int action, const string &label, bool enabled = true, bool primary = false) {
+    bool over = enabled && hit(b, action);
+    surface(b, b.h / 2, primary && enabled ? Glass::Ice : Glass::Clear, over, enabled && pressed == action);
+    text(label, b.x + b.w / 2, b.y + b.h / 2, 13,
+         !enabled  ? dim
+         : primary ? 0x16152e
+         : over    ? fg
+                   : ice,
+         true, 2);
+}
+string age(long long updated) {
+    auto mins = std::max(0LL, (static_cast<long long>(std::time(nullptr)) - updated / 1000) / 60);
+    if (mins < 1)
+        return "now";
+    return mins < 60     ? to_string(mins) + "m"
+           : mins < 1440 ? to_string(mins / 60) + "h"
+                         : to_string(mins / 1440) + "d";
+}
+void chatRow(Box b, int i, bool home, Box clip) {
+    const auto &row = chat.rows[i];
+    int action = ChatRow + i;
+    bool selected = !home && chat.key == row.key, over = chat.online && hit(overlap(b, clip), action);
+    if (selected || over)
+        surface(b, 15, selected ? Glass::Selected : Glass::Clear, over, pressed == action);
+    int l = b.x + 12, y = b.y + b.h / 2;
+    if (home) {
+        icon("chat", l, y - 10, 20, ice);
+        l += 32;
+    }
+    int tw = b.x + b.w - l - 57;
+    text(fit(row.title, tw, 14, true), l, home ? y : y - 10, 14, fg, true);
+    if (!home)
+        text(fit(row.agent + "  /  " + (row.model.empty() ? "OpenClaw" : row.model), b.w - 30, 12), l, y + 12,
+             12, dim);
+    if (row.active)
+        spinner(b.x + b.w - 20, home ? y : y - 10);
+    else
+        text(age(row.updated), b.x + b.w - 11, home ? y : y - 10, 12, dim, false, 1);
+}
+void sectionHeader(Box b, int i, Box clip) {
+    const auto &section = chat.sections[i];
+    bool closed = chat.collapsed.contains(section.id), busy = false;
+    int count = 0;
+    for (auto &row : chat.rows)
+        if (row.section == section.id) {
+            ++count;
+            busy |= row.active;
+        }
+    bool over = hit(overlap(b, clip), ChatSection + i);
+    if (over)
+        surface(b, 12, Glass::Clear, true, pressed == ChatSection + i);
+    int cy = b.y + b.h / 2, cx = b.x + 14;
+    for (int k = 0; k < 5; ++k)
+        closed ? rect({cx - 2 + k, cy - 4 + k, 1, 9 - 2 * k}, ice) : rect({cx - 4 + k, cy - 2 + k, 9 - 2 * k, 1}, ice);
+    text(fit(section.title, b.w - 82, 13, true), b.x + 27, cy, 13, count ? fg : dim, true);
+    if (busy && closed)
+        spinner(b.x + b.w - 44, cy);
+    text(to_string(count), b.x + b.w - 11, cy, 12, dim, false, 1);
+}
+void roster(Box b) {
+    constexpr int header = 36, item = 57;
+    auto each = [&](auto &&visit) {
+        int y = 0;
+        for (int k = 0; k < int(chat.sections.size()); ++k) {
+            visit(true, k, y);
+            y += header;
+            if (!chat.collapsed.contains(chat.sections[k].id))
+                for (int i = 0; i < int(chat.rows.size()); ++i)
+                    if (chat.rows[i].section == chat.sections[k].id) {
+                        visit(false, i, y);
+                        y += item;
+                    }
+            y += 6;
+        }
+        return y;
+    };
+    int focus = -1;
+    int total = each([&](bool head, int i, int y) {
+        if (!head && chat.rows[i].key == chat.reveal) focus = y;
+    });
+    if (focus >= 0) {
+        chat.listScroll = std::clamp(chat.listScroll, std::max(0, focus + item - b.h), focus);
+        chat.reveal.clear();
+    }
+    int limit = std::max(0, total - b.h);
+    chat.listScroll = std::clamp(chat.listScroll, 0, limit);
+    SDL_Rect clip{b.x, b.y, b.w, b.h};
+    SDL_SetRenderClipRect(r, &clip);
+    each([&](bool head, int i, int y) {
+        y += b.y - chat.listScroll;
+        if (y >= b.y + b.h || y + item <= b.y) return;
+        if (head)
+            sectionHeader({b.x, y, b.w - 7, header - 3}, i, b);
+        else
+            chatRow({b.x, y, b.w - 7, item - 3}, i, false, b);
+    });
+    SDL_SetRenderClipRect(r, nullptr);
+    if (limit) {
+        int thumb = std::max(28, b.h * b.h / total);
+        rect({b.x + b.w - 3, b.y + (b.h - thumb) * chat.listScroll / limit, 3, thumb}, ice, 1, 100);
+    }
+}
+void recent(Box b) {
+    surface(b, 25, Glass::Smoke);
+    heading("Recent conversations", b.x + 22, b.y + 32, 17);
+    Box link{b.x + b.w - 94, b.y + 15, 80, 34};
+    bool over = hit(link, Page + 1);
+    text("View all", link.x + 32, b.y + 32, 13, over ? fg : ice, false, 2);
+    icon("next", link.x + 60, b.y + 24, 16, ice);
+    if (chat.rows.empty())
+        text(chat.online           ? "No conversations yet"
+             : chat.notice.empty() ? "Connecting to OpenClaw…"
+                                   : "Gateway offline",
+             b.x + 24, b.y + 83, 14, dim);
+    for (int i = 0; i < std::min(3, int(chat.rows.size())); ++i) {
+        int h = (b.h - 66) / 3, y = b.y + 53 + i * h;
+        if (i)
+            divider(b.x + 24, y, b.w - 48);
+        chatRow({b.x + 12, y + 1, b.w - 24, h - 2}, i, true, b);
+    }
+}
+#include "rich_text.inc"
+void compose(Box b) {
+    auto &draft = chat.draft();
+    bool enabled = chat.editable();
+    editorBox = {b.x, b.y, b.w - 102, 80};
+    bool over = enabled && hit(editorBox, ChatEdit);
+    surface(editorBox, 17, Glass::Clear, over || chat.focused);
+    int left = b.x + 15, top = b.y + 19;
+    editing = wrap(draft.text, editorBox.w - 30, 15);
+    int line = 0;
+    while (line + 1 < int(editing.size()) && editing[line + 1].start <= draft.caret)
+        ++line;
+    editorLine = std::max(0, line - 2);
+    if (draft.text.empty())
+        text(chat.disabled ? "Read-only session" : "Message OpenClaw…", left + 3, top, 15, dim);
+    for (int i = editorLine; i < std::min(int(editing.size()), editorLine + 3); ++i) {
+        int cy = top + (i - editorLine) * 21;
+        auto &part = editing[i];
+        if (chat.selectAll)
+            rect({left, cy - 10, part.width, 21}, ice, 0, 75);
+        text(draft.text.substr(part.start, part.end - part.start), left, cy, 15);
+        if (i == line && enabled && chat.focused && !chat.selectAll && !s.modal) {
+            int dx = measure(draft.text.substr(part.start, draft.caret - part.start), 15);
+            rect({left + dx, cy - 9, 1, 19}, ice);
+        }
+    }
+    bool stop = chat.canStop && chat.active;
+    chatButton({b.x + b.w - 92, b.y + 20, 92, 40}, stop ? ChatStop : ChatSend, stop ? "Stop" : "Send",
+               stop ? chat.online
+                    : chat.sendable() && draft.text.find_first_not_of(" \t\r\n") != string::npos,
+               true);
+    string status = !chat.notice.empty()           ? chat.notice
+                    : !chat.online                 ? "Offline · draft kept in this window"
+                    : !chat.pending.empty()        ? "Sending…"
+                    : chat.active                  ? "OpenClaw is working…"
+                    : !chat.write || chat.disabled ? "Read only"
+                                                   : "Enter to send   /   Shift + Enter for a new line";
+    // Labels can hide a link's destination, so show the real address before it is opened.
+    if (!hoverLink.empty())
+        text(fit("Open  " + hoverLink, b.w - 20, 12), left, b.y + 100, 12, ice);
+    else
+        text(fit(status, b.w, 12), left, b.y + 100, 12, chat.notice.empty() ? dim : accent);
+}
+void conversations(int x, int w) {
+    int h = s.h - 109, l = std::clamp(w * 28 / 100, 240, 320);
+    rosterBox = {x, 83, l, h};
+    surface(rosterBox, 24, Glass::Smoke);
+    heading("OpenClaw", x + 18, 116, 18);
+    chatButton({x + l - 95, 99, 80, 34}, ChatRefresh, chat.online ? "Refresh" : "Retry");
+    rect({x + 20, 147, 7, 7}, chat.online ? ice : accent, 3);
+    text(chat.online           ? to_string(chat.rows.size()) + " conversations"
+         : chat.notice.empty() ? "Connecting…"
+                               : "Offline",
+         x + 35, 150, 12, dim);
+    chatButton({x + 15, 173, l - 30, 39}, ChatNew, chat.creating ? "Creating…" : "+  New chat",
+               chat.online && chat.write && !chat.creating && chat.pending.empty(), true);
+    roster({x + 10, 222, l - 17, h - 152});
+    int px = x + l + 16, pw = w - l - 16, end = px + pw, mid = px + pw / 2;
+    surface({px, 83, pw, h}, 25, Glass::Smoke);
+    auto row = chat.find(chat.key);
+    if (!row || chat.loading) {
+        image("eclipse/clanker-128", mid - 34, 83 + h / 2 - 94, 68, 68);
+        text(chat.loading   ? "Loading conversation…"
+             : !chat.online ? "OpenClaw Gateway"
+                            : "Choose a conversation",
+             mid, 83 + h / 2 + 9, 22, fg, true, 2);
+        string sub = !chat.notice.empty() ? chat.notice
+                     : chat.loading       ? "Reading history from OpenClaw"
+                     : !chat.online       ? "Connecting to the local Gateway…"
+                                          : "Open an existing chat or start a new one.";
+        text(fit(sub, pw - 42, 14), mid, 83 + h / 2 + 47, 14, dim, false, 2);
+        return;
+    }
+    text(fit(row->title, pw - 240, 18, true), px + 22, 113, 18, fg, true);
+    text(fit(row->agent + "  /  " + (chat.model.empty() ? row->model : chat.model), pw - 240, 12), px + 22,
+         139, 12, ice);
+    if (chat.more)
+        chatButton({end - 210, 108, 86, 34}, ChatOlder, chat.fetching ? "Loading" : "Earlier",
+                   !chat.fetching && chat.online);
+    chatButton({end - 115, 108, 96, 34}, ChatCopy, "Copy reply",
+               std::any_of(chat.messages.begin(), chat.messages.end(), [](auto &m) { return !m.user; }));
+    divider(px + 20, 161, pw - 40);
+    transcript({px + 7, 171, pw - 19, s.h - 344});
+    if (blocks.empty() && !working())
+        text(chat.more ? "Load earlier messages above." : "Start the conversation below.", mid, s.h / 2, 15,
+             dim, false, 2);
+    if (chat.scroll > 0)
+        chatButton({end - 109, s.h - 168, 89, 30}, ChatBottom, "Latest");
+    compose({px + 18, s.h - 145, pw - 36, 115});
+}
+void editDraft(string value) {
+    if (!chat.editable() || value.empty())
+        return;
+    auto &d = chat.draft();
+    if ((chat.selectAll ? 0 : d.text.size()) + value.size() > 32768) {
+        chat.notice = "Message exceeds 32 KiB.";
+        return;
+    }
+    if (chat.selectAll)
+        d = {};
+    chat.selectAll = false;
+    d.text.insert(d.caret, value);
+    d.caret += value.size();
+}
+bool chatInput(SDL_Event &e) {
+    if (!s.live || s.modal || s.page != 1)
+        return false;
+    if (e.type == SDL_EVENT_MOUSE_WHEEL) {
+        int step = std::lround(e.wheel.y * (e.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -1 : 1) * 3);
+        if (rosterBox.has(mx, my))
+            chat.listScroll = std::max(0, chat.listScroll - step * 20); // Upper bound is applied on draw.
+        else if (transcriptBox.has(mx, my))
+            chat.scroll = std::clamp(chat.scroll + step * 22, 0, chat.maxScroll);
+        return true;
+    }
+    if (e.type == SDL_EVENT_TEXT_INPUT && chat.focused) {
+        editDraft(e.text.text);
+        return true;
+    }
+    if (e.type != SDL_EVENT_KEY_DOWN)
+        return false;
+    auto k = e.key.key;
+    bool ctrl = e.key.mod & SDL_KMOD_CTRL;
+    if (k == SDLK_PAGEUP || k == SDLK_PAGEDOWN) {
+        chat.scroll =
+            std::clamp(chat.scroll + (k == SDLK_PAGEUP ? 1 : -1) * std::max(80, transcriptBox.h - 45), 0,
+                       chat.maxScroll);
+        return true;
+    }
+    if (!chat.focused || !chat.editable())
+        return false;
+    auto &d = chat.draft();
+    auto prev = [&]() {
+        size_t p = d.caret;
+        if (p)
+            do {
+                --p;
+            } while (p && (d.text[p] & 0xc0) == 0x80);
+        return p;
+    };
+    auto next = [&]() {
+        size_t p = d.caret;
+        if (p < d.text.size())
+            do {
+                ++p;
+            } while (p < d.text.size() && (d.text[p] & 0xc0) == 0x80);
+        return p;
+    };
+    if (ctrl && k == SDLK_A)
+        chat.selectAll = true;
+    else if (ctrl && k == SDLK_V) {
+        char *p = SDL_GetClipboardText();
+        if (p) {
+            editDraft(p);
+            SDL_free(p);
+        }
+    } else if (ctrl && (k == SDLK_C || k == SDLK_X) && chat.selectAll) {
+        SDL_SetClipboardText(d.text.c_str());
+        if (k == SDLK_X) {
+            d = {};
+            chat.selectAll = false;
+        }
+    } else if (k == SDLK_RETURN || k == SDLK_KP_ENTER) {
+        if (e.key.mod & SDL_KMOD_SHIFT)
+            editDraft("\n");
+        else if (!e.key.repeat)
+            chat.send();
+    } else if (k == SDLK_BACKSPACE || k == SDLK_DELETE) {
+        if (chat.selectAll)
+            d = {};
+        else if (k == SDLK_BACKSPACE) {
+            auto p = prev();
+            d.text.erase(p, d.caret - p);
+            d.caret = p;
+        } else
+            d.text.erase(d.caret, next() - d.caret);
+        chat.selectAll = false;
+    } else if (k == SDLK_LEFT || k == SDLK_RIGHT || k == SDLK_HOME || k == SDLK_END) {
+        d.caret = k == SDLK_LEFT ? prev() : k == SDLK_RIGHT ? next() : k == SDLK_HOME ? 0 : d.text.size();
+        chat.selectAll = false;
+    }
+    return true;
+}
+void activate(int a) {
+    if (a >= ChatSection && target(a) != pressedKey)
+        return;
+    if (a >= ChatLink) {
+        if (!openLink(pressedKey))
+            chat.notice = "Could not open the link in your browser.";
+    } else if (a >= ChatSection && a < ChatRow) {
+        if (!chat.collapsed.erase(pressedKey))
+            chat.collapsed.insert(pressedKey);
+    } else if (a >= ChatRow) {
+        if (chat.find(pressedKey) && chat.online) {
+            s.act(Page + 1);
+            chat.open(pressedKey);
+        }
+    } else if (a == ChatRefresh)
+        chat.refresh();
+    else if (a == ChatNew)
+        chat.newChat();
+    else if (a == ChatSend)
+        chat.send();
+    else if (a == ChatStop)
+        chat.stop();
+    else if (a == ChatOlder)
+        chat.older();
+    else if (a == ChatBottom)
+        chat.scroll = 0;
+    else if (a == ChatCopy) {
+        for (auto it = chat.messages.rbegin(); it != chat.messages.rend(); ++it)
+            if (!it->user) {
+                SDL_SetClipboardText(it->body.c_str());
+                break;
+            }
+    } else if (a == ChatEdit) {
+        chat.focused = true;
+        chat.selectAll = false;
+        auto &d = chat.draft();
+        if (!editing.empty()) {
+            auto &line =
+                editing[std::clamp(editorLine + (my - editorBox.y - 8) / 21, 0, int(editing.size()) - 1)];
+            d.caret = line.start;
+            int x = editorBox.x + 15;
+            while (d.caret < line.end) {
+                auto p = d.text.c_str() + d.caret;
+                int w = glyph(SDL_StepUTF8(&p, nullptr), 15, false).advance;
+                if (mx < x + w / 2)
+                    break;
+                x += w;
+                d.caret = p - d.text.c_str();
+            }
+        }
+    } else
+        s.act(a);
+}
+bool wantsText() const override {
+    return s.live && s.page == 1 && !s.modal && chat.focused && chat.editable();
+}
+bool poll() override { return s.live && chat.pump(); }

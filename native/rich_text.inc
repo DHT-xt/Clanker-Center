@@ -1,0 +1,315 @@
+// Transcript layout: links and the Markdown subset common in replies. Included in Native.
+struct Span {
+    size_t start, end;
+    int font = 0, link = -1; // Font 3 is inline code.
+};
+struct RichLine {
+    string body;
+    std::vector<Span> spans;
+    int size = 15, height = 22, indent = 0;
+    enum { Text, Code, Quote, Rule } kind = Text;
+    string marker;
+};
+struct Block {
+    string source;
+    bool user = false;
+    std::vector<RichLine> lines;
+    std::vector<string> links;
+    int height = 0;
+};
+std::vector<Block> blocks;
+int laidOut = -1, layoutWidth = 0, totalHeight = 0;
+std::function<bool(const string &)> openLink = [](const string &url) { return SDL_OpenURL(url.c_str()); };
+
+// Replies are untrusted text: only web addresses open, never files or custom schemes.
+static bool webAddress(const string &url) {
+    auto rest = url.starts_with("https://") ? 8u : url.starts_with("http://") ? 7u : 0u;
+    return rest && url.size() > rest && url.size() < 4096 &&
+           std::none_of(url.begin(), url.end(), [](unsigned char c) { return c <= ' ' || c == 127; });
+}
+static size_t addressEnd(const string &s, size_t from) {
+    size_t end = from;
+    while (end < s.size() && (unsigned char)s[end] > ' ' && !strchr("<>\"`", s[end]))
+        ++end;
+    while (end > from) {
+        char c = s[end - 1];
+        bool open = c == ')' && std::count(s.begin() + from, s.begin() + end, '(') >=
+                                    std::count(s.begin() + from, s.begin() + end, ')');
+        if (!strchr(".,;:!?'*_)]}", c) || open)
+            break;
+        --end;
+    }
+    return end;
+}
+void inlineText(const string &s, Block &block, RichLine &out, int base, bool markdown) {
+    int font = base;
+    auto put = [&](const string &part, int f, int link = -1) {
+        if (part.empty())
+            return;
+        size_t at = out.body.size();
+        out.body += part;
+        if (!out.spans.empty() && out.spans.back().font == f && out.spans.back().link == link)
+            out.spans.back().end = out.body.size();
+        else
+            out.spans.push_back({at, out.body.size(), f, link});
+    };
+    auto link = [&](const string &label, const string &url) {
+        block.links.push_back(url);
+        put(label, font, int(block.links.size()) - 1);
+    };
+    for (size_t i = 0; i < s.size();) {
+        if (markdown && s[i] == '\\' && i + 1 < s.size() && ispunct((unsigned char)s[i + 1])) {
+            put(s.substr(i + 1, 1), font);
+            i += 2;
+            continue;
+        }
+        if (markdown && s[i] == '`') {
+            size_t n = 1;
+            while (i + n < s.size() && s[i + n] == '`')
+                ++n;
+            auto close = s.find(string(n, '`'), i + n);
+            if (close != string::npos) {
+                put(s.substr(i + n, close - i - n), 3);
+                i = close + n;
+                continue;
+            }
+        }
+        if (markdown && s.compare(i, 2, "**") == 0 &&
+            (font != base || (base == 0 && s.find("**", i + 2) != string::npos) || base == 1)) {
+            if (base == 0)
+                font = font ? 0 : 1;
+            i += 2;
+            continue;
+        }
+        if (markdown && s[i] == '[') {
+            auto mid = s.find("](", i + 1);
+            if (mid != string::npos && s.find('[', i + 1) >= mid) {
+                size_t end = mid + 2;
+                for (int depth = 1; end < s.size(); ++end)
+                    if ((depth += s[end] == '(' ? 1 : s[end] == ')' ? -1 : 0) == 0)
+                        break;
+                if (end < s.size()) {
+                    string label = s.substr(i + 1, mid - i - 1), url = s.substr(mid + 2, end - mid - 2);
+                    if (url.size() > 1 && url.front() == '<' && url.back() == '>')
+                        url = url.substr(1, url.size() - 2);
+                    if (auto title = url.find(" \""); title != string::npos)
+                        url.resize(title);
+                    std::erase_if(label, [](char c) { return c == '*' || c == '`'; });
+                    if (webAddress(url))
+                        link(label.empty() ? url : label, url);
+                    else
+                        put(label + " (" + url + ")", font);
+                    i = end + 1;
+                    continue;
+                }
+            }
+        }
+        if (s.compare(i, 7, "http://") == 0 || s.compare(i, 8, "https://") == 0) {
+            auto end = addressEnd(s, i);
+            auto url = s.substr(i, end - i);
+            if (webAddress(url)) {
+                // Autolink brackets are syntax, not text.
+                bool angled = markdown && i && s[i - 1] == '<' && end < s.size() && s[end] == '>';
+                if (angled && !out.body.empty() && out.body.back() == '<') {
+                    out.body.pop_back();
+                    if (--out.spans.back().end == out.spans.back().start)
+                        out.spans.pop_back();
+                }
+                link(url, url);
+                i = end + angled;
+                continue;
+            }
+        }
+        put(s.substr(i, 1), font);
+        ++i;
+    }
+}
+void flow(Block &block, RichLine line, int width) {
+    const char *base = line.body.c_str(), *p = base, *begin = p, *space = nullptr;
+    int w = 0, limit = std::max(40, width - line.indent);
+    size_t span = 0;
+    bool first = true;
+    auto emit = [&](const char *end) {
+        RichLine part = line;
+        size_t from = begin - base, to = end - base;
+        part.body = line.body.substr(from, to - from);
+        part.spans.clear();
+        for (auto v : line.spans)
+            if (v.end > from && v.start < to)
+                part.spans.push_back({std::max(v.start, from) - from, std::min(v.end, to) - from, v.font, v.link});
+        if (!first)
+            part.marker.clear();
+        first = false;
+        block.lines.push_back(std::move(part));
+    };
+    while (*p) {
+        auto prev = p;
+        Uint32 ch = SDL_StepUTF8(&p, nullptr);
+        while (span + 1 < line.spans.size() && size_t(prev - base) >= line.spans[span].end)
+            ++span;
+        int advance = glyph(ch, line.size, line.spans.empty() ? 0 : line.spans[span].font).advance;
+        if (w + advance > limit && prev != begin) {
+            const char *cut = space ? space : prev;
+            emit(cut);
+            begin = p = cut;
+            space = nullptr;
+            w = 0;
+            span = 0;
+            continue;
+        }
+        w += advance;
+        if (ch == ' ')
+            space = p;
+    }
+    emit(p);
+}
+Block layoutBlock(string body, bool user, int width) {
+    Block block{std::move(body), user, {}, {}, 0};
+    string source = block.source;
+    std::erase(source, '\r');
+    bool code = false;
+    for (size_t pos = 0; pos <= source.size();) {
+        auto end = std::min(source.find('\n', pos), source.size());
+        string raw = source.substr(pos, end - pos), s;
+        pos = end + 1;
+        for (char c : raw)
+            c == '\t' ? s += "    " : s += c;
+        RichLine line;
+        size_t lead = std::min(s.find_first_not_of(' '), s.size());
+        if (user) {
+            inlineText(s, block, line, 0, false);
+        } else if (s.compare(lead, 3, "```") == 0) {
+            code = !code;
+            continue;
+        } else if (code) {
+            line.kind = RichLine::Code;
+            line.size = 13;
+            line.height = 20;
+            line.indent = 12;
+            line.body = s;
+            line.spans = {{0, s.size(), 3, -1}};
+        } else {
+            string t = s.substr(lead);
+            size_t hashes = std::min(t.find_first_not_of('#'), t.size());
+            size_t digits = std::min(t.find_first_not_of("0123456789"), t.size());
+            line.indent = std::min<int>(lead, 12) * 5;
+            if (hashes >= 1 && hashes <= 6 && hashes < t.size() && t[hashes] == ' ') {
+                line.size = hashes == 1 ? 20 : hashes == 2 ? 18 : 16;
+                line.height = line.size + 12;
+                line.indent = 0;
+                inlineText(t.substr(hashes + 1), block, line, 1, true);
+            } else if (t.size() >= 3 && (t.find_first_not_of('-') == string::npos ||
+                                         t.find_first_not_of('*') == string::npos)) {
+                line.kind = RichLine::Rule;
+            } else if (t.starts_with("> ") || t == ">") {
+                line.kind = RichLine::Quote;
+                line.indent = 14;
+                inlineText(t.size() > 2 ? t.substr(2) : "", block, line, 0, true);
+            } else if (t.starts_with("- ") || t.starts_with("* ") || t.starts_with("+ ")) {
+                line.marker = "•";
+                line.indent += 18;
+                inlineText(t.substr(2), block, line, 0, true);
+            } else if (digits && digits < 4 && digits + 1 < t.size() && (t[digits] == '.' || t[digits] == ')') &&
+                       t[digits + 1] == ' ') {
+                line.marker = t.substr(0, digits + 1);
+                line.indent += 10 + measure(line.marker, 15);
+                inlineText(t.substr(digits + 2), block, line, 0, true);
+            } else
+                inlineText(t, block, line, 0, true);
+        }
+        flow(block, std::move(line), width - (code ? 12 : 0));
+    }
+    block.height = 56;
+    for (auto &line : block.lines)
+        block.height += line.height;
+    return block;
+}
+void richLine(const Block &block, const RichLine &line, int x, int y, int width, Box clip) {
+    int cy = y + line.height / 2, left = x + line.indent;
+    if (line.kind == RichLine::Rule)
+        return divider(x, cy, width);
+    if (line.kind == RichLine::Code)
+        rect({x, y, width, line.height}, 0x05060f, 0, 125);
+    if (line.kind == RichLine::Quote)
+        rect({x, y, 3, line.height}, ice, 0, 120);
+    if (!line.marker.empty())
+        text(line.marker, left - (line.marker == "•" ? 14 : 8 + measure(line.marker, 15)), cy, 15, ice);
+    for (auto &span : line.spans) {
+        string part = line.body.substr(span.start, span.end - span.start);
+        int w = measure(part, line.size, span.font);
+        bool over = false;
+        if (span.link >= 0) {
+            const auto &url = block.links[span.link];
+            hitLinks.push_back(url);
+            over = hit(overlap({left, y, w, line.height}, clip), ChatLink + int(hitLinks.size()) - 1);
+            if (over)
+                hoverLink = url;
+        } else if (span.font == 3 && line.kind != RichLine::Code)
+            rect({left - 1, cy - 9, w + 2, 19}, ice, 4, 30);
+        Color c = span.link >= 0 ? (over ? fg : ice) : line.kind == RichLine::Quote ? dim : fg;
+        text(part, left, cy, line.size, c, span.font);
+        if (span.link >= 0)
+            rect({left, cy + line.size / 2 + 1, w, 1}, c, 0, over ? 255 : 140);
+        left += w;
+    }
+}
+void transcript(Box b) {
+    transcriptBox = b;
+    if (chat.revision != laidOut || layoutWidth != b.w) {
+        // Streaming only changes the tail, so keep every block whose text is the same.
+        auto old = std::move(blocks);
+        if (layoutWidth != b.w)
+            old.clear();
+        laidOut = chat.revision;
+        layoutWidth = b.w;
+        blocks.clear();
+        totalHeight = 0;
+        auto add = [&](const string &body, bool user) {
+            size_t i = blocks.size();
+            if (i < old.size() && old[i].user == user && old[i].source == body)
+                blocks.push_back(std::move(old[i]));
+            else
+                blocks.push_back(layoutBlock(body, user, b.w - 52));
+            totalHeight += blocks.back().height;
+        };
+        for (auto &m : chat.messages)
+            add(m.body, m.user);
+        if (!chat.submitted.empty())
+            add(chat.submitted, true);
+        if (!chat.stream.empty() && (blocks.empty() || blocks.back().source != chat.stream))
+            add(chat.stream, false);
+    }
+    const int total = totalHeight + (working() ? 46 : 0);
+    chat.maxScroll = std::max(0, total - b.h);
+    chat.scroll = std::clamp(chat.scroll, 0, chat.maxScroll);
+    SDL_Rect clip{b.x, b.y, b.w, b.h};
+    SDL_SetRenderClipRect(r, &clip);
+    int y = b.y - chat.maxScroll + chat.scroll;
+    for (auto &block : blocks) {
+        if (y >= b.y + b.h)
+            break;
+        if (y + block.height > b.y) {
+            if (block.user)
+                rect({b.x + 3, y + 3, b.w - 14, block.height - 13}, ice, 12, 21);
+            rect({b.x + 17, y + 16, 6, 6}, block.user ? accent : ice, 3);
+            text(block.user ? "YOU" : "OPENCLAW", b.x + 31, y + 19, 11, block.user ? accent : ice, true);
+            int top = y + 34;
+            for (auto &line : block.lines) {
+                if (top >= b.y + b.h)
+                    break;
+                if (top + line.height > b.y)
+                    richLine(block, line, b.x + 17, top, b.w - 52, b);
+                top += line.height;
+            }
+        }
+        y += block.height;
+    }
+    if (working() && y < b.y + b.h)
+        workingLine(b.x + 15, y + 20);
+    SDL_SetRenderClipRect(r, nullptr);
+    if (chat.maxScroll > 0) {
+        int thumb = std::max(28, b.h * b.h / total);
+        rect({b.x + b.w - 4, b.y + int((b.h - thumb) * (1. - double(chat.scroll) / chat.maxScroll)), 3, thumb},
+             ice, 1, 100);
+    }
+}
