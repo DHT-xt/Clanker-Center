@@ -17,6 +17,7 @@ struct RichLine {
 struct Block {
     string source;
     bool user = false;
+    string id{}; // Saved message, for reading aloud.
     std::vector<RichLine> lines;
     std::vector<string> links;
     std::vector<Conversations::Media> media;
@@ -233,7 +234,7 @@ void layoutText(Block &block, string source, bool user, int width) {
     }
 }
 Block layoutBlock(const string &source, const std::vector<Part> &parts, bool user, int width) {
-    Block block{source, user, {}, {}, {}, 0};
+    Block block{source, user, {}, {}, {}, {}, 0};
     for (auto &part : parts)
         part.isMedia ? layoutMedia(block, part.media, width) : layoutText(block, part.text, user, width);
     block.height = 56;
@@ -303,8 +304,10 @@ void transcript(Box b) {
                 blocks.push_back(layoutBlock(source, parts, user, b.w - 52));
             totalHeight += blocks.back().height;
         };
-        for (auto &m : chat.messages)
+        for (auto &m : chat.messages) {
             add(m.body, m.parts, m.user);
+            blocks.back().id = m.body.empty() ? "" : m.id;
+        }
         if (!chat.submitted.empty() || !chat.sentFiles.empty()) {
             std::vector<Part> parts;
             if (!chat.submitted.empty())
@@ -330,6 +333,8 @@ void transcript(Box b) {
                 rect({b.x + 3, y + 3, b.w - 14, block.height - 13}, ice, 12, 21);
             rect({b.x + 17, y + 16, 6, 6}, block.user ? accent : ice, 3);
             text(block.user ? "YOU" : "OPENCLAW", b.x + 31, y + 19, 11, block.user ? accent : ice, true);
+            if (!block.user && !block.id.empty())
+                speechButton(block.id, b.x + 96, y + 19, b);
             int top = y + 34;
             for (auto &line : block.lines) {
                 if (top >= b.y + b.h)

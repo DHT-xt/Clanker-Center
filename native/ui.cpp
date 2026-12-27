@@ -7,8 +7,6 @@
 #include <deque>
 #include <filesystem>
 #include <mutex>
-#include <turbojpeg.h>
-#include <webp/decode.h>
 #include <unistd.h>
 #include <ft2build.h>
 #include FT_FREETYPE_H
@@ -18,12 +16,18 @@
 using Color = unsigned;
 constexpr Color fg = 0xf6f5ff;
 #include "glass.hpp"
+#include "pictures.hpp"
+#include "model.hpp"
 struct Glyph {
     SDL_Texture *t;
     int x, y, w, h; // Physical pixels
     float advance;  // Layout units
     bool color;
 };
+// Destroying this device while the interface renderer is alive crashes the NVIDIA driver,
+// so it outlives the view and main releases it last.
+static std::unique_ptr<ModelGpu> modelDevice;
+void releaseModelDevice() { modelDevice.reset(); }
 class Native : public UI {
     FT_Library ft{};
     FT_Face face[4]{}, fallback[3]{}; // Regular, bold, display, mono; symbols and emoji
@@ -417,6 +421,8 @@ class Native : public UI {
         SDL_DestroyCursor(pointer);
         releaseSized();
         releasePictures();
+        releaseModels();
+        closeAudio();
         for (auto f : face)
             FT_Done_Face(f);
         for (auto f : fallback)
@@ -441,6 +447,10 @@ class Native : public UI {
         hitKeys.clear();
         hitLinks.clear();
         hitMedia.clear();
+        hitModels.clear();
+        hitTools.clear();
+        hitSpeech.clear();
+        modelsMoving = false;
         hoverLink.clear();
         for (auto &row : chat.rows) hitKeys.push_back(row.key);
         setStyle();
@@ -448,8 +458,9 @@ class Native : public UI {
         hand = false;
         if (hitModal != s.modal) pressed = 0;
         hitModal = s.modal;
-        if (s.page != 1 || s.modal) menuKey.clear();
-        drawingBackdrop = s.modal || !menuKey.empty();
+        if (s.page != 1 || s.modal) closeOverlays();
+        drawingBackdrop = s.modal || overlayOpen();
+        viewBoxes.clear();
         auto *previous = SDL_GetRenderTarget(r);
         const bool capture = s.modal && prepareBackdrop();
         sidebar();
@@ -461,7 +472,8 @@ class Native : public UI {
         else
             dashboard(x, w);
         drawingBackdrop = false;
-        if (!menuKey.empty()) groupMenu();
+        if (overlayOpen()) overlay();
+        settleModels();
         if (capture) {
             // Repeated 2:1 filtering avoids bright, aliased fragments of labels.
             bool ready = true;
@@ -484,7 +496,7 @@ class Native : public UI {
             SDL_SetCursor(cur);
     }
     void event(SDL_Event &e) override {
-        if (chatInput(e)) return;
+        if (modelInput(e) || chatInput(e)) return;
         if (e.type == SDL_EVENT_WINDOW_MOUSE_LEAVE) {
             mx = my = -1;
             pressed = 0;

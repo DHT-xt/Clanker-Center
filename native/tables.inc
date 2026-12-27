@@ -113,7 +113,10 @@ void layoutMedia(Block &block, const Conversations::Media &m, int width) {
     line.media = block.media.size();
     block.media.push_back(m);
     auto [w, h] = pictureSize(m);
-    if (showsPicture(m)) {
+    if (m.model) {
+        line.w = std::min(width, 640);
+        line.h = 380;
+    } else if (showsPicture(m)) {
         if (!w || !h)
             w = 320, h = 200;
         float k = std::min({1.f, std::min(width, 520) / float(w), 340.f / h});

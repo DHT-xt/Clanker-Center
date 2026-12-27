@@ -57,7 +57,11 @@ void workingLine(int x, int cy) {
         text("·  " + elapsed(Conversations::now() - chat.since), x + 40 + measure(label, 13), cy, 13, dim);
 }
 bool animated() const override {
-    if (!s.live || s.modal || !menuKey.empty() || s.page > 1)
+    if (!s.live || s.modal || s.page > 1)
+        return false;
+    if (s.page == 1 && (modelsMoving || chat.dictation != Conversations::Quiet || !chat.speechId.empty()))
+        return true;
+    if (overlayOpen())
         return false;
     auto busy = [](auto &row) { return row.active; };
     if (!s.page)

@@ -12,6 +12,11 @@ enum {
     ChatMove,
     ChatAttach,
     ChatDismiss,
+    ChatDelete,
+    ChatConfirm,
+    ChatCancel,
+    ChatMic,
+    ChatAutoRead,
     ChatSection = 700,
     ChatRow = 1000,
     ChatLink = 2000,
@@ -19,14 +24,22 @@ enum {
     ChatSectionNew = 4000,
     ChatMedia = 5000,
     ChatDetach = 6000,
-    ChatDecide = 7000
+    ChatDecide = 7000,
+    ChatModel = 8000,
+    ChatModelTool = 8100,
+    ChatSpeak = 9000,
+    ChatHeaderMenu = 9900
 };
-std::vector<string> hitKeys, hitLinks, hitMedia, hitFiles, hitDecisions, menuGroups;
+std::vector<string> hitKeys, hitLinks, hitMedia, hitFiles, hitDecisions, hitModels, hitTools, hitSpeech, menuGroups;
 string menuKey; // Conversation whose group menu is open.
 string hoverLink;
 // Stable identity for a dynamic target. Updates can reorder rows between press and release.
 string target(int a) const {
     auto at = [](auto &list, int i) { return i < int(list.size()) ? list[i] : string{}; };
+    if (a >= ChatHeaderMenu) return menuSection;
+    if (a >= ChatSpeak) return at(hitSpeech, a - ChatSpeak);
+    if (a >= ChatModelTool) return at(hitTools, a - ChatModelTool);
+    if (a >= ChatModel) return at(hitModels, a - ChatModel);
     if (a >= ChatDecide) return at(hitDecisions, a - ChatDecide);
     if (a >= ChatDetach) return at(hitFiles, a - ChatDetach);
     if (a >= ChatMedia) return at(hitMedia, a - ChatMedia);
@@ -45,6 +58,9 @@ static Box overlap(Box a, Box b) {
 }
 #include "activity.inc"
 #include "chat_extras.inc"
+#include "model_view.inc"
+#include "voice.inc"
+#include "overlays.inc"
 string pressedKey;
 int hitPage = 0;
 Box rosterBox{}, transcriptBox{}, editorBox{};
@@ -247,7 +263,8 @@ void compose(Box b) {
     if (!draft.files.empty())
         fileChips({b.x, b.y - 38, b.w, 32});
     bool canAttach = enabled && chat.online && chat.write;
-    Box clip{b.x, b.y + 22, 36, 36};
+    micButton({b.x, b.y + 42, 36, 36});
+    Box clip{b.x, b.y + 1, 36, 36};
     bool hot = canAttach && hit(clip, ChatAttach);
     surface(clip, 18, Glass::Clear, hot, pressed == ChatAttach);
     icon("plus", clip.x + 9, clip.y + 9, 18, canAttach ? (hot ? fg : ice) : dim);
@@ -278,7 +295,8 @@ void compose(Box b) {
                stop ? chat.online
                     : chat.sendable() && (!draft.files.empty() || draft.text.find_first_not_of(" \t\r\n") != string::npos),
                true);
-    string status = !chat.notice.empty()           ? chat.notice
+    string status = chat.dictation != Conversations::Quiet ? voiceStatus()
+                    : !chat.notice.empty()           ? chat.notice
                     : !chat.online                 ? "Offline · draft kept in this window"
                     : !chat.pending.empty()        ? "Sending…"
                     : chat.active                  ? "OpenClaw is working…"
@@ -288,7 +306,8 @@ void compose(Box b) {
     if (!hoverLink.empty())
         text(fit("Open  " + hoverLink, b.w - 20, 12), left, b.y + 100, 12, ice);
     else
-        text(fit(status, b.w, 12), left, b.y + 100, 12, chat.notice.empty() ? dim : accent);
+        text(fit(status, b.w - 220, 12), left, b.y + 100, 12, chat.notice.empty() ? dim : accent);
+    autoReadToggle(b.x + b.w, b.y + 100);
 }
 void conversations(int x, int w) {
     int h = s.h - 109, l = std::clamp(w * 28 / 100, 240, 320);
@@ -363,7 +382,7 @@ void editDraft(string value) {
 bool chatInput(SDL_Event &e) {
     if (!s.live || s.modal || s.page != 1)
         return false;
-    if (!menuKey.empty() && (e.type == SDL_EVENT_MOUSE_WHEEL || e.type == SDL_EVENT_KEY_DOWN ||
+    if (overlayOpen() && (e.type == SDL_EVENT_MOUSE_WHEEL || e.type == SDL_EVENT_KEY_DOWN ||
                              e.type == SDL_EVENT_TEXT_INPUT || e.type == SDL_EVENT_DROP_FILE))
         return true;
     if (e.type == SDL_EVENT_DROP_FILE && e.drop.data) {
@@ -374,6 +393,13 @@ bool chatInput(SDL_Event &e) {
         int a = actionAt(e.button.x, e.button.y);
         if (a >= ChatRow && a < ChatLink && chat.write)
             openMenu(target(a), e.button.x, e.button.y);
+        auto group = (a >= ChatSection && a < ChatRow) || (a >= ChatSectionNew && a < ChatMedia) ? target(a) : string{};
+        if (group.starts_with("category:") && chat.write) {
+            closeOverlays();
+            menuSection = group;
+            menuX = e.button.x;
+            menuY = e.button.y;
+        }
         return true;
     }
     if (e.type == SDL_EVENT_MOUSE_WHEEL) {
@@ -516,16 +542,21 @@ void activate(int a) {
         s.act(a);
 }
 bool wantsText() const override {
-    return s.live && s.page == 1 && !s.modal && menuKey.empty() && chat.focused && chat.editable();
+    return s.live && s.page == 1 && !s.modal && !overlayOpen() && chat.focused && chat.editable();
 }
 bool poll() override {
     if (!s.live)
         return false;
     bool change = chat.pump();
-    return pollFiles() || change;
+    change |= pollFiles();
+    return pollVoice() || change;
 }
 bool dismiss() override {
-    bool open = !menuKey.empty();
-    menuKey.clear();
+    if (s.live && s.page == 1 && !overlayOpen() && chat.dictation != Conversations::Quiet) {
+        cancelDictation();
+        return true;
+    }
+    bool open = overlayOpen();
+    closeOverlays();
     return open;
 }

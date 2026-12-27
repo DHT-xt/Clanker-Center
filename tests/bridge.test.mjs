@@ -4,7 +4,7 @@ import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 
-import {bridge, parts, readAttachments, sections} from '../gateway/bridge.mjs';
+import {bridge, modelPaths, mulaw, parts, readAttachments, sections, speakable, speechPieces} from '../gateway/bridge.mjs';
 
 const dir = await mkdtemp(join(tmpdir(), 'clanker-test-'));
 
@@ -15,6 +15,7 @@ const rows = [
   {key: 'agent:main:dashboard:background', kind: 'direct', isBackground: true}
 ];
 const calls = [], events = [];
+let modelText = '', failDelete = false, converted = 0;
 const adapter = bridge(
     {
       async request(method, p) {
@@ -47,7 +48,8 @@ const adapter = bridge(
                   role: 'assistant',
                   content: [{type: 'thinking', text: 'private'}, {type: 'text', text: 'Visible'}, {type: 'image', artifactId: 'art-b64', alt: 'a/../plot.png', mimeType: 'image/png', width: 4, height: 3}, {type: 'attachment', attachment: {kind: 'document', artifactId: 'art-url', label: 'notes.txt', mimeType: 'text/plain'}}]
                 },
-                {role: 'toolResult', content: 'internal'}
+                {role: 'toolResult', content: 'internal'},
+                ...modelText ? [{role: 'assistant', content: modelText}] : []
               ],
               olderCursor: 'prev',
               sessionInfo: {model: 'Test'}
@@ -55,8 +57,23 @@ const adapter = bridge(
           case 'chat.send':
             return {runId: 'our-run'};
           case 'sessions.patch':
-            rows.find(r => r.key === p.key).category = p.category;
+            if ('category' in p) rows.find(r => r.key === p.key).category = p.category;
             return {};
+          case 'sessions.delete':
+            if (failDelete) throw Error('busy');
+            rows.splice(rows.findIndex(r => r.key === p.key), 1);
+            return {deleted: true};
+          case 'sessions.groups.delete':
+            return {ok: true};
+          case 'tts.speak':
+            return {audioBase64: Buffer.from('RIFF' + p.text).toString('base64')};
+          case 'talk.session.create':
+            return {sessionId: 'mic1', audio: {inputEncoding: 'g711_ulaw', inputSampleRateHz: 8000}};
+          case 'talk.session.appendAudio':
+            return {ok: true};
+          case 'talk.session.close':
+            callbacks.onEvent({event: 'talk.event', payload: {transcriptionSessionId: 'mic1', type: 'transcript', final: true, text: ' ditado pronto '}});
+            return {ok: true};
           case 'artifacts.download':
             return p.artifactId === 'art-b64' ? {encoding: 'base64', data: Buffer.from('PIC').toString('base64')} :
                                                 {url: '/api/file'};
@@ -86,6 +103,11 @@ const adapter = bridge(
     e => events.push(e), {
       dir,
       downloads: () => dir,
+      wav: (data, path) => writeFile(path, data),
+      convert: async (from, to) => {
+        ++converted;
+        await writeFile(to, 'GLB of ' + from);
+      },
       fetch: async url => {
         assert.equal(url, '/api/file');
         return Buffer.from('NOTES');
@@ -93,7 +115,7 @@ const adapter = bridge(
     });
 const settle = () => new Promise(done => setTimeout(done, 20));
 const {command, callbacks} = adapter;
-await callbacks.onHelloOk({auth: {scopes: ['operator.read', 'operator.write', 'operator.approvals']}, policy: {maxPayload: 1048576, attachments: {maxImageBytes: 10, maxBytes: 20}}});
+await callbacks.onHelloOk({auth: {scopes: ['operator.read', 'operator.write', 'operator.approvals', 'operator.talk']}, policy: {maxPayload: 1048576, attachments: {maxImageBytes: 10, maxBytes: 20}}});
 await settle();
 // Requests made before connecting are recovered, and list stays the last event we check.
 assert.equal(events.find(e => e.type === 'approval').body, 'echo old');
@@ -183,6 +205,66 @@ assert.equal(events.at(-1).text, 'Olá!');
 await command({op: 'stop', key, id: 'sid1'});
 assert.deepEqual(calls.at(-1), ['chat.abort', {sessionKey: key, runId: 'our-run'}]);
 callbacks.onEvent({event: 'chat', payload: {sessionKey: key, state: 'final', runId: 'our-run'}});
+// 3D files mentioned in text, including links, quotes and spaces; near misses are ignored.
+assert.deepEqual(modelPaths('Saved `/a/My Dir/x.blend`, [here](file:///t/a%20b.glb), /t/c.fbx. and /t/d.glb.bak or rel/e.glb').sort(),
+                 ['/a/My Dir/x.blend', '/t/a b.glb', '/t/c.fbx']);
+const blend = join(dir, 'chair.blend');
+await writeFile(blend, 'BLEND');
+modelText = `Done: \`${blend}\` and \`${dir}/missing.glb\``;
+await command({op: 'refresh'});
+const shape = events.at(-1).messages.at(-1).parts.at(-1).media;
+assert.equal(shape.id, 'local:' + blend);
+assert.ok(shape.model);
+for (let i = 0; i < 2; ++i) {
+  await command({op: 'model', id: shape.id});
+  assert.equal(await readFile(events.at(-1).path, 'utf8'), 'GLB of ' + blend);
+}
+assert.equal(converted, 1);
+await command({op: 'model', id: 'local:/etc/passwd'});
+assert.equal(events.at(-1).type, 'model-error');
+// Read aloud: readable text only, in order, and silent after stop.
+assert.equal(speakable('# Oi 🟢\n**Veja** [o site](https://x.y)\n```js\ncode\n```\n| A | B |\n|---|---|\n| 1 | 2 |'), 'Oi\nVeja o site\nA, B.\n1, 2.');
+const long = 'Uma frase simples. '.repeat(80), pieces = speechPieces(long);
+assert.equal(pieces.join(' '), long.trim());
+assert.ok(pieces[0].length <= 180 && pieces.every(x => x.length <= 420));
+await command({op: 'speak', id: 'm1', text: long});
+assert.deepEqual(events.filter(e => e.type === 'speech').map(e => e.last), pieces.map((_, i) => i === pieces.length - 1));
+const spoken = events.filter(e => e.type === 'speech').length, running = command({op: 'speak', id: 'm2', text: long});
+await command({op: 'speak-stop'});
+await running;
+assert.equal(events.filter(e => e.type === 'speech').length, spoken);
+// Dictation: audio in order, final text after stop, nothing after cancel.
+assert.deepEqual([...mulaw(Buffer.from(new Int16Array([0, 1000, -1000, 32767]).buffer))], [0xff, 0xce, 0x4e, 0x80]);
+await command({op: 'dictate', key});
+assert.deepEqual(events.at(-1), {type: 'dictation', state: 'ready', key, rate: 8000});
+await command({op: 'audio', data: Buffer.alloc(8).toString('base64')});
+await command({op: 'dictate-stop'});
+assert.equal(calls.findLast(([m]) => m === 'talk.session.appendAudio')[1].audioBase64, Buffer.alloc(4, 255).toString('base64'));
+assert.deepEqual(events.slice(-2).map(e => [e.state, e.text]), [['text', 'ditado pronto'], ['done', undefined]]);
+await command({op: 'dictate', key});
+const heard = events.length;
+await command({op: 'dictate-cancel'});
+assert.equal(events.length, heard);
+// Deleting: archive then delete the archived copy; a failure restores it.
+rows.push({key: 'agent:main:dashboard:gone', kind: 'direct', sessionId: 'sg'}, {key: 'agent:main:main', kind: 'direct', sessionId: 'sm'});
+await command({op: 'refresh'});
+failDelete = true;
+await command({op: 'delete', key: 'agent:main:dashboard:gone'});
+assert.equal(events.at(-1).op, 'delete');
+assert.deepEqual(calls.at(-1)[1], {key: 'agent:main:dashboard:gone', expectedSessionId: 'sg', archived: false});
+failDelete = false;
+await command({op: 'delete', key: 'agent:main:dashboard:gone'});
+assert.deepEqual(calls.findLast(([m]) => m === 'sessions.delete')[1],
+                 {key: 'agent:main:dashboard:gone', expectedSessionId: 'sg', deleteTranscript: true, archivedOnly: true});
+assert.ok(events.some(e => e.type === 'deleted'));
+const deletes = () => calls.filter(([m]) => m === 'sessions.delete').length, count = deletes();
+await command({op: 'delete', key: 'agent:main:main'});
+await command({op: 'delete', key}); // Still running.
+assert.equal(deletes(), count);
+await command({op: 'delete-group', name: 'Empty'});
+assert.deepEqual(calls.find(([m]) => m === 'sessions.groups.delete')[1], {name: 'Empty'});
+await command({op: 'delete-group', name: 'Unknown'});
+assert.equal(calls.filter(([m]) => m === 'sessions.groups.delete').length, 1);
 await command({op: 'new', category: 'Alpha'});
 assert.equal(calls.findLast(([m]) => m === 'sessions.create')[1].category, 'Alpha');
 assert.equal(events.at(-1).type, 'created');
@@ -193,4 +275,4 @@ await command({op: 'send', key, id: 'sid1', text: 'No retry'});
 assert.equal(sends(), before);
 await rm(dir, {recursive: true});
 console.log(
-    'OK: groups, media, attachments, approvals, simulated create, history filtering, stale session, UTF-8 send, no delivery, stream, exact abort, offline');
+    'OK: groups, media, 3D paths, speech, dictation, deletion, attachments, approvals, simulated create, history filtering, stale session, UTF-8 send, no delivery, stream, exact abort, offline');

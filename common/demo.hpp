@@ -172,3 +172,6 @@ struct UI {
     virtual ~UI() = default;
 };
 std::unique_ptr<UI> create(SDL_Window *, SDL_Renderer *, State &);
+#ifndef DEMO_B
+void releaseModelDevice(); // Only after SDL_DestroyRenderer.
+#endif

@@ -24,32 +24,6 @@ SDL_Texture *texture(const string &name) {
     }
     return t;
 }
-// Area average in premultiplied alpha. Bilinear minification drops pixels and looks jagged.
-static SDL_Surface *shrink(SDL_Surface *src, int w, int h) {
-    auto out = SDL_CreateSurface(w, h, SDL_PIXELFORMAT_RGBA32);
-    if (!out)
-        return nullptr;
-    const double sx = double(src->w) / w, sy = double(src->h) / h;
-    for (int y = 0; y < h; ++y)
-        for (int x = 0; x < w; ++x) {
-            double x0 = x * sx, x1 = x0 + sx, y0 = y * sy, y1 = y0 + sy, sum[4]{}, area = 0;
-            for (int v = int(y0); v < std::min<double>(src->h, y1); ++v)
-                for (int u = int(x0); u < std::min<double>(src->w, x1); ++u) {
-                    double k = (std::min(u + 1., x1) - std::max<double>(u, x0)) *
-                               (std::min(v + 1., y1) - std::max<double>(v, y0));
-                    auto p = static_cast<Uint8 *>(src->pixels) + v * src->pitch + u * 4;
-                    for (int c = 0; c < 3; ++c)
-                        sum[c] += k * p[c] * p[3];
-                    sum[3] += k * p[3];
-                    area += k;
-                }
-            auto q = static_cast<Uint8 *>(out->pixels) + y * out->pitch + x * 4;
-            for (int c = 0; c < 3; ++c)
-                q[c] = sum[3] > 0 ? Uint8(std::lround(std::min(255., sum[c] / sum[3]))) : 0;
-            q[3] = area > 0 ? Uint8(std::lround(sum[3] / area)) : 0;
-        }
-    return out;
-}
 void releaseSized() {
     for (auto &[_, g] : glyphs)
         if (g.t)

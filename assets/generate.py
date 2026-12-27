@@ -24,7 +24,7 @@ def ring(x,y,r):a.arc(x,y,r,0,6.284);a.stroke()
 def box(x,y,w,h,k=1.5):
  for i,(u,v) in enumerate([(x+w-k,y+k),(x+w-k,y+h-k),(x+k,y+h-k),(x+k,y+k)]):a.arc(u,v,k,(i-1)*m.pi/2,i*m.pi/2)
  a.close_path();a.stroke()
-for name in 'home chat study tasks project book cube arrow next panel search close check spark code clock plus up'.split():
+for name in 'home chat study tasks project book cube arrow next panel search close check spark code clock plus up mic speaker stop trash expand rotate play'.split():
  for suf,tint in [('', 'a0abbc'),('a','66efd2'),('b','0c2628')]:
   start(24,24,3);color(tint);a.set_line_width(1.75)
   if name=='home':
@@ -50,6 +50,15 @@ for name in 'home chat study tasks project book cube arrow next panel search clo
   if name=='clock':ring(12,12,9);line((12,6),(12,12),(16,14))
   if name=='plus':line((4,12),(20,12));line((12,4),(12,20))
   if name=='up':line((5,18),(18,5),(8,5));line((18,5),(18,15))
+  if name=='mic':box(8.5,2.5,7,12,3.5);a.arc(12,11,7,0,m.pi);a.stroke();line((12,18),(12,22));line((8.5,22),(15.5,22))
+  if name=='speaker':
+   p((3,9),(7,9),(12,4.5),(12,19.5),(7,15),(3,15),(3,9));a.close_path();a.stroke()
+   for k in (4,8):a.arc(12.5,12,k,-.8,.8);a.stroke()
+  if name=='stop':box(6,6,12,12,2)
+  if name=='trash':line((4,6.5),(20,6.5));line((9,6),(9,3.5),(15,3.5),(15,6));line((6,7),(7,21),(17,21),(18,7));line((10,11),(10,17));line((14,11),(14,17))
+  if name=='expand':line((14,4),(20,4),(20,10));line((20,4),(13.5,10.5));line((10,20),(4,20),(4,14));line((4,20),(10.5,13.5))
+  if name=='rotate':a.arc(12,12,8,-.4,4.9);a.stroke();line((20.5,4),(20,9.3),(14.8,8.4))
+  if name=='play':p((7,4.5),(19,12),(7,19.5));a.close_path();a.stroke()
   save(name+suf)
 start(36,36,3);grad(8,0,28,36,'96ffdf','38d8c4');p((33,8),(20,1),(4,10),(4,26),(20,35),(33,28),(33,21),(20,28),(10,22),(10,14),(20,8),(27,12));a.close_path();a.fill();color('beadff');p((15,16),(24,11),(30,14.5),(21,20),(15,23));a.fill();save('logo')
 # Two layers of parametric curves.

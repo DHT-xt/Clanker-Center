@@ -4,10 +4,11 @@ import {mkdtempSync, rmSync} from 'node:fs';
 import {readFile, realpath, stat, writeFile} from 'node:fs/promises';
 import {createRequire} from 'node:module';
 import {homedir, tmpdir} from 'node:os';
-import {basename, extname, join} from 'node:path';
+import {basename, dirname, extname, join, normalize} from 'node:path';
 import {createInterface} from 'node:readline';
-import {pathToFileURL} from 'node:url';
-import {execFileSync} from 'node:child_process';
+import {fileURLToPath, pathToFileURL} from 'node:url';
+import {execFile, execFileSync} from 'node:child_process';
+import {promisify} from 'node:util';
 
 export async function localClient(callbacks) {
   const home = homedir();
@@ -46,7 +47,7 @@ export async function localClient(callbacks) {
     mode: 'webchat',
     role: 'operator',
     sharedStateMode: 'read-only',
-    scopes: ['operator.read', 'operator.write', 'operator.approvals'],
+    scopes: ['operator.read', 'operator.write', 'operator.approvals', 'operator.talk'],
     caps: ['session-scoped-events', 'approvals'],
     requestTimeoutMs: 25000,
     ...callbacks
@@ -59,7 +60,7 @@ const types = {
   png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif',
   pdf: 'application/pdf', zip: 'application/zip', json: 'application/json', txt: 'text/plain',
   log: 'text/plain', md: 'text/markdown', csv: 'text/csv', html: 'text/html', mp4: 'video/mp4',
-  webm: 'video/webm', mp3: 'audio/mpeg', wav: 'audio/wav', ogg: 'audio/ogg'
+  glb: 'model/gltf-binary', gltf: 'model/gltf+json', webm: 'video/webm', mp3: 'audio/mpeg', wav: 'audio/wav', ogg: 'audio/ogg'
 };
 const extension = name => extname(name).slice(1).toLowerCase();
 const mimeOf = name => types[extension(name)] ?? 'application/octet-stream';
@@ -92,12 +93,88 @@ function content(m) {
       .join('\n')
       .trim();
 }
+const run = promisify(execFile);
+const shapes = new Set(['glb', 'gltf', 'blend', 'fbx', 'obj', 'stl', 'ply']);
+export const isModel = name => shapes.has(extension(name));
+// OpenClaw does not deliver 3D files, so agents mention where they saved them. Find those paths.
+export function modelPaths(text) {
+  const kinds = `\\.(?:${[...shapes].join('|')})`, found = new Set();
+  const add = (path, link) => {
+    path = path.replace(/^file:\/\//, '');
+    if (link) {
+      try {
+        path = decodeURIComponent(path);
+      } catch {
+      }
+    }
+    if (path.startsWith('/') && !path.includes('\0')) found.add(normalize(path));
+  };
+  const all = (pattern, link) => {
+    for (const m of text.matchAll(new RegExp(pattern, 'gim'))) add(m[1], link);
+  };
+  all(`\\]\\(<?((?:file://)?/[^)>\\n]+${kinds})>?\\)`, true);
+  all(`\`(/[^\`\\n]+${kinds})\``);
+  all(`^\\s*(?:MEDIA:\\s*)?(/[^\\n\`*<>|]+${kinds})\\s*$`);
+  all(`(?:^|[\\s"'(*])(/[^\\s"'\`()<>|*]+${kinds})(?![\\w/.-]*\\w)`);
+  return [...found].slice(0, 6);
+}
+// What a person would want to hear: no code, link targets, table rules or emoji.
+export function speakable(text) {
+  return text.replace(/```[\s\S]*?(```|$)/g, '\n')
+      .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
+      .replace(/https?:\/\/\S+/g, 'link')
+      .replace(/^[ \t]*\|?[ \t:|-]+\|[ \t:|-]*$/gm, '')
+      .replace(/^[ \t]*\|(.*)\|[ \t]*$/gm, (_, row) => row.split('|').map(c => c.trim()).filter(Boolean).join(', ') + '.')
+      .replace(/^\s*(MEDIA:.*|<\/?\w[^>]*>)\s*$/gm, '')
+      .replace(/^\s*(#{1,6}|>|[-*+])\s+/gm, '')
+      .replace(/`([^`]*)`/g, '$1')
+      .replace(/[*_~]{2,}/g, '')
+      .replace(/(\p{Extended_Pictographic}|[\u200d\ufe0f])+/gu, '')
+      .replace(/[ \t]+/g, ' ')
+      .replace(/ *\n\s*/g, '\n')
+      .trim();
+}
+// Short first piece so playback starts early; later pieces render while it plays.
+export function speechPieces(text, first = 180, rest = 420) {
+  const pieces = [];
+  let now = '';
+  const limit = () => pieces.length ? rest : first;
+  const flush = () => {
+    if (now.trim()) pieces.push(now.trim());
+    now = '';
+  };
+  for (let part of text.match(/[^.!?\n]+[.!?]*[\n\s]*/g) ?? []) {
+    if (now && now.length + part.length > limit()) flush();
+    while (part.length > limit()) {
+      const cut = part.lastIndexOf(' ', limit()), at = cut > 0 ? cut : limit();
+      now = part.slice(0, at);
+      part = part.slice(at);
+      flush();
+    }
+    now += part;
+  }
+  flush();
+  return pieces;
+}
+// G.711 mu-law, the telephone format the Gateway's transcription relay asks for.
+export function mulaw(pcm) {
+  const out = Buffer.alloc(pcm.length >> 1);
+  for (let i = 0; i < out.length; ++i) {
+    let s = pcm.readInt16LE(i * 2);
+    const sign = s < 0 ? 0x80 : 0;
+    s = Math.min(Math.abs(s), 32635) + 132;
+    const e = 31 - Math.clz32(s) - 7;
+    out[i] = ~(sign | e << 4 | s >> e + 3 & 15);
+  }
+  return out;
+}
 function media(p) {
   const a = p.attachment ?? p, mime = string(a.mimeType);
   return {
     id: string(a.artifactId),
     name: (string(a.alt) || string(a.fileName) || string(a.label) || 'Attachment').replace(/\s+/g, ' ').slice(0, 160),
     mime,
+    model: isModel(string(a.fileName) || string(a.label) || string(a.alt)),
     image: a.kind === 'image' || mime.startsWith('image/') || /image/.test(p.type),
     w: Math.round(a.width) || 0,
     h: Math.round(a.height) || 0,
@@ -173,12 +250,14 @@ export function bridge(client, out, files = {}) {
   // Conservative defaults until the Gateway reports its own policy.
   let limits = {image: 6 * MiB, file: 18 * MiB, total: 18 * MiB};
   const known = new Map(), closed = new Set();
-  let approver = false;
+  let approver = false, talker = false;
+  let dictation = null, speech = 0, converting = Promise.resolve();
+  const modelFacts = new Map();
   let selected = '', generation = 0, online = false, writable = false, version = 0;
   let groups = {}, catalog = new Map(), current = null, timer, listTimer, issued = 0;
   const ownRuns = new Map();
   const error = (op, key, code) => out({type: 'error', op, key, code});
-  const call = (method, params) => client.request(method, params);
+  const call = (method, params, timeoutMs) => client.request(method, params, timeoutMs ? {timeoutMs} : undefined);
   async function list(subscribe = false) {
     const rev = ++version;
     const [data, saved] = await Promise.all([
@@ -204,7 +283,9 @@ export function bridge(client, out, files = {}) {
                                                               section: sectionOf(s)
                                                             }));
     catalog = new Map(rows.map(x => [x.key, x]));
-    out({type: 'list', rows, sections: sections(rows, groups), writable, limits});
+    for (const s of (data.list ?? data).sessions)
+      if (catalog.has(s.key)) Object.defineProperty(catalog.get(s.key), 'id', {value: s.sessionId});
+    out({type: 'list', rows, sections: sections(rows, groups), writable, talker, limits});
   }
   async function history(older = false) {
     const key = selected, rev = generation, seq = ++issued;
@@ -225,6 +306,7 @@ export function bridge(client, out, files = {}) {
           continue;
       }
       const list = parts(m), text = content(m);
+      list.push(...await localModels(text, list));
       if (!list.length) continue;
       for (const p of list)
         if (p.media?.id) known.set(p.media.id, {...p.media, key});
@@ -235,6 +317,7 @@ export function bridge(client, out, files = {}) {
         id: string(m.__openclaw?.id) || string(m.id) || `${m.role}:${m.timestamp}:${text.length}`
       });
     }
+    if (key !== selected || rev !== generation || !online) return; // Looking up model files takes a moment.
     const reset = !!data.windowReset || current?.id !== id;
     if (reset) current = {id, expanded: false};
     if (older && !reset) current.expanded = true;
@@ -259,6 +342,103 @@ export function bridge(client, out, files = {}) {
       model: model(info),
       canStop: !!ownRuns.get(key)
     });
+  }
+  async function localModels(text, list) {
+    const out = [];
+    for (const path of modelPaths(text)) {
+      if (!modelFacts.has(path) || !modelFacts.get(path))
+        modelFacts.set(path, await stat(path).then(s => s.isFile() && s.size ? s.size : 0, () => 0));
+      const size = modelFacts.get(path), name = basename(path);
+      if (size && !list.some(p => p.media?.name === name))
+        out.push({media: {id: 'local:' + path, name, mime: mimeOf(name), model: true, image: false, w: 0, h: 0, size}});
+    }
+    return out;
+  }
+  async function model3d(id, convert) {
+    const item = known.get(id);
+    let path = id.slice(6);
+    if (id.startsWith('inbound:')) path = await inbound(id);
+    else if (!id.startsWith('local:')) {
+      path = join(files.dir, createHash('sha256').update(id).digest('hex').slice(0, 32) + extname(item.name).toLowerCase());
+      await writeFile(path, await bytes(id, 256 * MiB), {mode: 0o600});
+    }
+    const info = await stat(path);
+    if (!info.isFile() || info.size > 512 * MiB) throw Error('size');
+    if (['glb', 'gltf'].includes(extension(path)) && !convert) return path;
+    const target = join(files.dir, createHash('sha256').update(`${path}:${info.mtimeMs}`).digest('hex').slice(0, 32) + '.glb');
+    // One Blender at a time; each run reads the original and writes only our private copy.
+    const job = converting.then(async () => {
+      if (await stat(target).then(() => true, () => false)) return;
+      await files.convert(path, target);
+      await stat(target);
+    });
+    converting = job.catch(() => {});
+    await job;
+    return target;
+  }
+  async function speak(id, text) {
+    const turn = ++speech, pieces = speechPieces(speakable(text).slice(0, 12000));
+    try {
+      if (!pieces.length) throw Error('empty');
+      for (let i = 0; i < pieces.length; ++i) {
+        const clip = await call('tts.speak', {text: pieces[i]}, 130000);
+        if (turn !== speech) return;
+        const path = join(files.dir, `speech-${turn}-${i}.wav`), data = Buffer.from(clip.audioBase64, 'base64');
+        await files.wav(data, path);
+        if (turn !== speech) return;
+        out({type: 'speech', id, path, last: i + 1 === pieces.length});
+      }
+    } catch {
+      if (turn === speech) out({type: 'speech-error', id});
+    }
+  }
+  async function dictate(key) {
+    if (dictation) throw Error('busy');
+    const mine = dictation = {key, id: '', chain: Promise.resolve(), silent: false};
+    try {
+      const s = await call('talk.session.create', {
+        mode: 'transcription', transport: 'gateway-relay', brain: 'none', sessionKey: key
+      });
+      mine.id = s.sessionId ?? s.transcriptionSessionId;
+      mine.ulaw = /ulaw/.test(s.audio?.inputEncoding ?? '');
+      if (!mine.ulaw && !/pcm/.test(s.audio?.inputEncoding ?? '')) throw Error('format');
+      if (mine.silent) return finish(mine);
+      out({type: 'dictation', state: 'ready', key, rate: s.audio.inputSampleRateHz});
+    } catch (e) {
+      if (mine.id) call('talk.session.close', {sessionId: mine.id}).catch(() => {});
+      if (dictation === mine) dictation = null;
+      throw e;
+    }
+  }
+  async function finish(mine) {
+    if (!mine.id || mine.closing) return;
+    mine.closing = true;
+    await mine.chain;
+    await call('talk.session.close', {sessionId: mine.id}, 180000).catch(() => {
+      mine.failed = true;
+    });
+    if (dictation !== mine) return;
+    dictation = null;
+    if (!mine.silent) out({type: 'dictation', state: mine.failed ? 'error' : 'done', key: mine.key});
+  }
+  // Archive first, then delete only what is archived: this needs no administrator access.
+  async function remove(key) {
+    const row = catalog.get(key), guard = {key, expectedSessionId: row.id};
+    if (row.active || /:main$/.test(key)) throw Error('active');
+    await call('sessions.patch', {...guard, archived: true});
+    try {
+      const result = await call('sessions.delete', {...guard, deleteTranscript: true, archivedOnly: true}, 60000);
+      if (!result.deleted) throw Error('kept');
+    } catch (e) {
+      await call('sessions.patch', {...guard, archived: false}).catch(() => {});
+      throw e;
+    }
+    if (selected === key) {
+      selected = '';
+      current = null;
+      ++generation;
+    }
+    out({type: 'deleted', key});
   }
   // Resolve through approval.get: its presentation is the reviewer-safe text the official UI shows.
   async function approval(id, session = '') {
@@ -354,6 +534,36 @@ export function bridge(client, out, files = {}) {
   }
   async function command(m) {
     const key = string(m.key), op = m.op;
+    if (op === 'model') {
+      const id = string(m.id);
+      try {
+        if (!known.get(id)?.model) throw Error('unknown');
+        out({type: 'model', id, path: await model3d(id, !!m.convert)});
+      } catch (e) {
+        out({type: 'model-error', id, missing: e.code === 'ENOENT' && e.path === 'blender'});
+      }
+      return;
+    }
+    if (op === 'speak-stop') {
+      ++speech;
+      return;
+    }
+    if (op === 'audio') {
+      const mine = dictation;
+      if (!mine?.id || mine.closing || typeof m.data !== 'string') return;
+      const pcm = Buffer.from(m.data, 'base64'), data = (mine.ulaw ? mulaw(pcm) : pcm).toString('base64');
+      mine.chain = mine.chain.then(() => call('talk.session.appendAudio', {sessionId: mine.id, audioBase64: data}))
+                       .catch(() => {
+                         mine.failed = true;
+                       });
+      return;
+    }
+    if (op === 'dictate-stop' || op === 'dictate-cancel') {
+      if (!dictation) return;
+      dictation.silent ||= op === 'dictate-cancel';
+      await finish(dictation);
+      return;
+    }
     if (op === 'media' || op === 'save') {
       const id = string(m.id);
       try {
@@ -387,6 +597,25 @@ export function bridge(client, out, files = {}) {
         return;
       }
       if (!writable) throw Error('readonly');
+      if (op === 'speak' && typeof m.text === 'string') {
+        await speak(string(m.id), m.text);
+        return;
+      }
+      if (op === 'dictate' && catalog.has(key)) {
+        if (!talker) throw Error('talk');
+        await dictate(key);
+        return;
+      }
+      if (op === 'delete' && catalog.has(key)) {
+        await remove(key);
+        await list();
+        return;
+      }
+      if (op === 'delete-group' && groups.groups?.some(g => g.name === m.name)) {
+        await call('sessions.groups.delete', {name: m.name});
+        await list();
+        return;
+      }
       if (op === 'new') {
         const key = `agent:main:dashboard:${randomUUID()}`;
         const created = await call('sessions.create', {
@@ -461,6 +690,7 @@ export function bridge(client, out, files = {}) {
       online = true;
       writable = h.auth?.scopes?.includes('operator.write') ?? false;
       approver = h.auth?.scopes?.includes('operator.approvals') ?? false;
+      talker = h.auth?.scopes?.includes('operator.talk') ?? false;
       const cap = h.policy?.attachments;
       const total = Math.floor(((h.policy?.maxPayload ?? 25 * MiB) - 256 * 1024) * 3 / 4);
       limits = {image: cap?.maxImageBytes ?? limits.image, file: cap?.maxBytes ?? limits.file, total};
@@ -474,6 +704,8 @@ export function bridge(client, out, files = {}) {
     },
     onClose: () => {
       online = false;
+      dictation = null;
+      ++speech;
       generation++;
       version++;
       current = null;
@@ -493,6 +725,18 @@ export function bridge(client, out, files = {}) {
         else if (p.id) {
           closed.add(p.id);
           out({type: 'approval-end', id: p.id, applied: true});
+        }
+        return;
+      }
+      if (event === 'talk.event') {
+        const mine = dictation;
+        if (!mine?.id || mine.silent || p.transcriptionSessionId !== mine.id) return;
+        if (p.type === 'transcript' && p.final && string(p.text).trim())
+          out({type: 'dictation', state: 'text', key: mine.key, text: p.text.trim()});
+        if (p.type === 'error') mine.failed = true;
+        if (p.type === 'close' && !mine.closing) { // Ended by the Gateway: time limit or provider failure.
+          dictation = null;
+          out({type: 'dictation', state: p.reason === 'completed' ? 'done' : 'error', key: mine.key});
         }
         return;
       }
@@ -530,6 +774,16 @@ async function main() {
   for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, () => process.exit(0));
   const files = {
     dir,
+    async convert(from, to) {
+      const script = join(dirname(fileURLToPath(import.meta.url)), 'to_glb.py');
+      await run('blender', ['-b', '--factory-startup', '--disable-autoexec', '--python-exit-code', '3', '--python', script, '--', from, to],
+          {timeout: 180000, maxBuffer: 32 * MiB, cwd: dir});
+    },
+    async wav(data, path) {
+      if (data.subarray(0, 4).toString('latin1') === 'RIFF') return writeFile(path, data, {mode: 0o600});
+      await writeFile(path + '.in', data, {mode: 0o600});
+      await run('ffmpeg', ['-v', 'error', '-y', '-i', path + '.in', '-ac', '1', path], {timeout: 30000});
+    },
     downloads() {
       try {
         return execFileSync('xdg-user-dir', ['DOWNLOAD'], {encoding: 'utf8'}).trim() || homedir();

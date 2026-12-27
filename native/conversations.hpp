@@ -1,6 +1,7 @@
 #pragma once
 #include <SDL3/SDL.h>
 #include <algorithm>
+#include <cstring>
 #include <map>
 #include <nlohmann/json.hpp>
 #include <set>
@@ -27,6 +28,7 @@ struct Conversations {
         bool image = false;
         int w = 0, h = 0;
         long long size = 0;
+        bool model = false;
     };
     struct Part {
         Str text;
@@ -55,6 +57,64 @@ struct Conversations {
         Uint64 shown = 0;
     };
     std::vector<Approval> approvals;
+    // 3D: file ready for the viewer, and why a model cannot be shown.
+    std::map<Str, Str> modelPath, modelError;
+    std::set<Str> modelAsked;
+    void fetchModel(const Str &id, bool convert = false) {
+        if (online && modelAsked.insert(id).second) {
+            modelError.erase(id);
+            request({{"op", "model"}, {"id", id}, {"convert", convert}});
+        }
+    }
+    // Voice. The renderer owns the microphone and speaker; this only tracks the conversation with OpenClaw.
+    enum Dictation { Quiet, Starting, Recording, Writing } dictation = Quiet;
+    Str dictationKey, speechId;
+    int dictationRate = 0;
+    bool talk = false, speechDone = false, autoRead = false, awaitRead = false;
+    std::vector<Str> speechFiles;
+    void speak(const Str &id, const Str &text) {
+        if (!online || !write || text.empty())
+            return;
+        speechId = id;
+        speechDone = false;
+        speechFiles.clear();
+        request({{"op", "speak"}, {"id", id}, {"text", text}});
+    }
+    void hush() {
+        if (!speechId.empty())
+            request({{"op", "speak-stop"}});
+        speechId.clear();
+        speechFiles.clear();
+        awaitRead = false;
+    }
+    void dictate() {
+        if (dictation != Quiet || !sendableDraft() || !talk)
+            return;
+        hush();
+        dictation = Starting;
+        dictationKey = key;
+        dictationRate = 0;
+        notice.clear();
+        request({{"op", "dictate"}, {"key", key}});
+    }
+    bool sendableDraft() const { return online && write && editable(); }
+    void insert(const Str &target, const Str &text) {
+        auto &d = drafts[target];
+        if (d.text.size() + text.size() + 2 > 32768)
+            return;
+        d.caret = std::min(d.caret, d.text.size());
+        Str add = d.caret && !strchr(" \n", d.text[d.caret - 1]) ? " " + text : text;
+        d.text.insert(d.caret, add);
+        d.caret += add.size();
+    }
+    void removeChat(const Str &target) {
+        if (online && write && find(target))
+            request({{"op", "delete"}, {"key", target}});
+    }
+    void removeGroup(const Str &name) {
+        if (online && write)
+            request({{"op", "delete-group"}, {"name", name}});
+    }
     std::vector<File> sentFiles;
     std::map<Str, Str> mediaPath;
     std::set<Str> mediaAsked, mediaFailed;
@@ -153,6 +213,11 @@ struct Conversations {
         submitted.clear();
         sentFiles.clear();
         approvals.clear();
+        modelAsked.clear();
+        dictation = Quiet;
+        speechId.clear();
+        speechFiles.clear();
+        awaitRead = false;
         mediaAsked.clear();
         mediaOpen.clear();
         revision++;
@@ -170,6 +235,7 @@ struct Conversations {
         queue.clear();
         mediaPath.clear();
         mediaFailed.clear();
+        modelPath.clear();
     }
     ~Conversations() {
         shutdown();
@@ -212,6 +278,7 @@ struct Conversations {
         if (!online || !pending.empty() || creating || !find(target))
             return;
         key = reveal = target;
+        awaitRead = false;
         collapsed.erase(find(target)->section);
         since = 0;
         mediaFailed.clear();
@@ -276,6 +343,7 @@ struct Conversations {
                 notice.clear();
             online = true;
             write = e.at("writable");
+            talk = e.value("talker", false);
             rows.clear();
             for (auto &v : e.at("rows"))
                 rows.push_back({v.at("key"), v.at("title"), v.at("model"), v.at("agent"), v.at("active"),
@@ -297,6 +365,66 @@ struct Conversations {
                 disabled = true;
                 notice = "Session unavailable. Select another conversation.";
             }
+            return;
+        }
+        if (type == "model") {
+            modelPath[e.at("id")] = e.at("path");
+            modelAsked.erase(e.at("id").get<Str>());
+            return;
+        }
+        if (type == "model-error") {
+            auto id = e.at("id").get<Str>();
+            modelAsked.erase(id);
+            modelError[id] = e.at("missing").get<bool>() ? "Install Blender to open this format." : "This model could not be opened.";
+            return;
+        }
+        if (type == "speech") {
+            if (e.at("id") == speechId) {
+                speechFiles.push_back(e.at("path"));
+                speechDone = e.at("last");
+            }
+            return;
+        }
+        if (type == "speech-error") {
+            if (e.at("id") == speechId) {
+                speechDone = true;
+                if (speechFiles.empty())
+                    speechId.clear();
+                notice = "OpenClaw could not read this aloud.";
+            }
+            return;
+        }
+        if (type == "dictation") {
+            auto state = e.at("state").get<Str>();
+            if (state == "ready") {
+                dictationRate = e.at("rate");
+                if (dictation == Starting)
+                    dictation = Recording;
+            } else if (state == "text")
+                insert(k, e.at("text"));
+            else {
+                dictation = Quiet;
+                if (state == "error")
+                    notice = "Dictation stopped early. Check the text before sending.";
+            }
+            return;
+        }
+        if (type == "deleted") {
+            if (auto it = drafts.find(k); it != drafts.end()) {
+                for (auto &f : it->second.files)
+                    discard(f);
+                drafts.erase(it);
+            }
+            if (k == key) {
+                key.clear();
+                sessionId.clear();
+                messages.clear();
+                stream.clear();
+                active = canStop = false;
+                disabled = true;
+                revision++;
+            }
+            std::erase_if(rows, [&](auto &row) { return row.key == k; });
             return;
         }
         if (type == "media") {
@@ -352,6 +480,19 @@ struct Conversations {
                 notice = "Decision not confirmed. Check approvals in OpenClaw.";
                 return;
             }
+            if (op == "speak") {
+                speechId.clear();
+                return;
+            }
+            if (op == "dictate") {
+                dictation = Quiet;
+                notice = "Dictation is unavailable. Check the audio model in OpenClaw.";
+                return;
+            }
+            if (op == "delete" || op == "delete-group") {
+                notice = op == "delete" ? "Chat not deleted. Stop it if it is working, then refresh." : "Group not deleted. Refresh and try again.";
+                return;
+            }
             if (op == "move") {
                 notice = "Could not move the conversation.";
                 return;
@@ -381,6 +522,7 @@ struct Conversations {
             pending.clear();
             canStop = e.at("canStop");
             active = true;
+            awaitRead = autoRead;
             since = now();
             if (draft().text == submitted) {
                 for (auto &f : draft().files)
@@ -440,7 +582,7 @@ struct Conversations {
                         auto &v = p["media"];
                         part.isMedia = true;
                         part.media = {v.at("id"), v.at("name"), v.at("mime"), v.at("image"),
-                                      v.at("w"),  v.at("h"),    v.at("size")};
+                                      v.at("w"),  v.at("h"),    v.at("size"), v.value("model", false)};
                     } else
                         part.text = p.at("text");
                     msg.parts.push_back(std::move(part));

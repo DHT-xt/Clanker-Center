@@ -265,7 +265,7 @@ int main(int argc, char **argv) {
                 break;
             }
         assert(view->menuKey == "1");
-        draw((dir + "menu.png").c_str());
+        draw();
         assert(!has(Native::ChatRow) && !has(Native::ChatSend) && !view->wantsText());
         assert(view->dismiss() && !view->dismiss());
         view->openMenu("1", 400, 300);
@@ -273,6 +273,164 @@ int main(int argc, char **argv) {
         clickAction(Native::ChatMenu + 2);
         assert(chat.queue.find("\"category\":\"Ideas\"") != string::npos && chat.queue.find("\"key\":\"1\"") != string::npos);
         chat.queue.clear();
+        // Deleting always asks first, and a fresh dialog ignores a double click.
+        auto rightClick = [&](int action) {
+            for (auto &[box, a] : view->hits)
+                if (a == action) {
+                    SDL_Event e{};
+                    e.type = SDL_EVENT_MOUSE_BUTTON_UP;
+                    e.button.button = SDL_BUTTON_RIGHT;
+                    e.button.x = box.x + 40;
+                    e.button.y = box.y + 12;
+                    view->event(e);
+                    return draw();
+                }
+            abort();
+        };
+        rightClick(Native::ChatRow + 1);
+        draw((dir + "menu.png").c_str());
+        clickAction(Native::ChatDelete);
+        assert(view->confirm.open && chat.queue.empty() && !has(Native::ChatRow) && !view->wantsText());
+        clickAction(Native::ChatConfirm);
+        assert(view->confirm.open && chat.queue.empty());
+        clickAction(Native::ChatCancel);
+        assert(!view->overlayOpen() && chat.queue.empty());
+        rightClick(Native::ChatRow + 1);
+        clickAction(Native::ChatDelete);
+        SDL_Delay(400);
+        draw((dir + "delete.png").c_str());
+        clickAction(Native::ChatConfirm);
+        assert(chat.queue == "{\"key\":\"1\",\"op\":\"delete\"}\n");
+        chat.queue.clear();
+        rightClick(Native::ChatRow + 4);
+        assert(!has(Native::ChatDelete)); // It is working.
+        view->dismiss();
+        draw();
+        rightClick(Native::ChatSection + 1);
+        clickAction(Native::ChatHeaderMenu + 1);
+        assert(!view->confirm.chat && view->confirm.count == 2);
+        SDL_Delay(400);
+        clickAction(Native::ChatConfirm);
+        assert(chat.queue == "{\"name\":\"Clanker Center\",\"op\":\"delete-group\"}\n");
+        chat.queue.clear();
+        // Voice, with a generated tone instead of the real microphone and no sound output.
+        chat.talk = true;
+        draw();
+        clickAction(Native::ChatMic);
+        assert(chat.dictation == Conversations::Starting);
+        chat.queue.clear();
+        view->openMicrophone = [](const SDL_AudioSpec &spec) {
+            auto tone = SDL_CreateAudioStream(&spec, &spec);
+            std::vector<Sint16> wave(spec.freq);
+            for (size_t i = 0; i < wave.size(); ++i) wave[i] = Sint16(9000 * std::sin(i * .3));
+            SDL_PutAudioStreamData(tone, wave.data(), int(wave.size() * 2));
+            return tone;
+        };
+        chat.receive({{"type", "dictation"}, {"state", "ready"}, {"key", "0"}, {"rate", 8000}});
+        chat.dictation = Conversations::Recording;
+        SDL_SetHint(SDL_HINT_AUDIO_DRIVER, "dummy");
+        SDL_InitSubSystem(SDL_INIT_AUDIO);
+        view->readMicrophone();
+        view->microphone = view->openMicrophone({SDL_AUDIO_S16LE, 1, 8000});
+        view->micStart = SDL_GetTicks();
+        view->readMicrophone();
+        view->sendAudio(false);
+        assert(std::count(chat.queue.begin(), chat.queue.end(), '\n') == 5 && view->micLevel > .3f);
+        draw((dir + "dictation.png").c_str());
+        clickAction(Native::ChatMic);
+        assert(chat.dictation == Conversations::Writing && chat.queue.find("dictate-stop") != string::npos && !view->microphone);
+        chat.queue.clear();
+        chat.draft().text = "Antes";
+        chat.draft().caret = 5;
+        chat.receive({{"type", "dictation"}, {"state", "text"}, {"key", "0"}, {"text", "do ditado."}});
+        chat.receive({{"type", "dictation"}, {"state", "done"}, {"key", "0"}});
+        assert(chat.draft().text == "Antes do ditado." && chat.dictation == Conversations::Quiet);
+        chat.draft() = {};
+        chat.messages = {{"say", "Ready to be read.", false}};
+        chat.revision++;
+        draw();
+        clickAction(Native::ChatSpeak);
+        assert(chat.queue.find("\"op\":\"speak\"") != string::npos && !chat.speechId.empty());
+        draw();
+        clickAction(Native::ChatSpeak);
+        assert(chat.speechId.empty() && chat.queue.find("speak-stop") != string::npos);
+        chat.queue.clear();
+        // 3D models.
+        auto shape = [&](const char *name, long long size = 1000) {
+            string id = string("local:") + name;
+            if (string(name).ends_with(".glb")) chat.modelPath[id] = root + dir + name;
+            return Conversations::Part{"", {id, name, "model/gltf-binary", false, 0, 0, size, true}, true};
+        };
+        auto settle = [&](const string &id) {
+            for (int i = 0; i < 300 && !view->viewers[id].model && view->viewers[id].error.empty(); ++i) {
+                draw();
+                SDL_Delay(10);
+            }
+            draw();
+        };
+        auto before3d = chat.messages;
+        chat.messages = {{"m1", "", false, {{"The rig is ready.", {}, false}, shape("rig.glb")}}};
+        chat.revision++;
+        settle("local:rig.glb");
+        auto &rig = view->viewers["local:rig.glb"];
+        assert(rig.model && rig.model->skinned() && rig.model->duration > .5f && view->animated());
+        auto still = rig.model->posed[rig.model->posed.size() - 1].position;
+        view->fixedTick += 90;
+        draw();
+        view->fixedTick += 90;
+        draw((dir + "model.png").c_str());
+        auto moved = rig.model->posed[rig.model->posed.size() - 1].position;
+        assert((still - moved).length() > 1e-4f);
+        auto mouse = [&](Uint32 type, float x, float y, float dx = 0, float dy = 0) {
+            SDL_Event e{};
+            e.type = type;
+            if (type == SDL_EVENT_MOUSE_MOTION) e.motion.x = x, e.motion.y = y, e.motion.xrel = dx, e.motion.yrel = dy;
+            else if (type == SDL_EVENT_MOUSE_WHEEL) e.wheel.y = 1;
+            else e.button.button = SDL_BUTTON_LEFT, e.button.x = x, e.button.y = y, e.button.clicks = 1;
+            view->event(e);
+        };
+        assert(view->viewBoxes.size() == 1);
+        auto box = view->viewBoxes[0].second;
+        float cx = box.x + box.w / 2, cy = box.y + box.h / 2;
+        mouse(SDL_EVENT_MOUSE_MOTION, cx, cy);
+        mouse(SDL_EVENT_MOUSE_WHEEL, cx, cy);
+        assert(rig.camera.zoom == 1); // The wheel scrolls the chat until the model is clicked.
+        mouse(SDL_EVENT_MOUSE_BUTTON_DOWN, cx, cy);
+        mouse(SDL_EVENT_MOUSE_MOTION, cx + 60, cy + 10, 60, 10);
+        mouse(SDL_EVENT_MOUSE_BUTTON_UP, cx + 60, cy + 10);
+        mouse(SDL_EVENT_MOUSE_WHEEL, cx, cy);
+        assert(rig.camera.yaw < .2f && rig.camera.zoom < 1);
+        auto tool = [&](const char *name) {
+            for (size_t i = 0; i < view->hitTools.size(); ++i)
+                if (view->hitTools[i].starts_with(string(name) + "\n")) return clickAction(Native::ChatModelTool + int(i));
+            abort();
+        };
+        tool("play");
+        assert(!rig.playing);
+        tool("full");
+        assert(!view->modelFull.empty() && !has(Native::ChatSend));
+        draw((dir + "model-full.png").c_str());
+        assert(rig.w > 1200 && view->dismiss() && view->modelFull.empty());
+        chat.messages = {{"m2", "", false, {shape("draco.glb"), shape("bad.glb"), shape("chair.blend")}}};
+        chat.revision++;
+        for (int i = 0; i < 40; ++i) {
+            chat.scroll = i % 3 * 400;
+            draw();
+            SDL_Delay(10);
+        }
+        assert(chat.queue.find("\"convert\":true") != string::npos && !view->viewers["local:bad.glb"].error.empty());
+        assert(chat.queue.find("chair.blend") == string::npos); // Blender only starts after a click.
+        chat.scroll = 0;
+        draw();
+        tool("load");
+        draw();
+        assert(chat.queue.find("chair.blend") != string::npos);
+        chat.queue.clear();
+        view->releaseModels();
+        chat.messages = before3d;
+        chat.revision++;
+        view->fixedTick = 24000;
+        draw();
         clickAction(Native::ChatSectionNew + 1);
         assert(chat.creating && chat.queue.find("\"category\":\"Clanker Center\"") != string::npos);
         chat.creating = false;
@@ -335,6 +493,7 @@ int main(int argc, char **argv) {
     }
     view.reset();
     SDL_DestroyRenderer(r);
+    releaseModelDevice();
     SDL_DestroyWindow(w);
     SDL_Quit();
 }

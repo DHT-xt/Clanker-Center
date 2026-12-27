@@ -208,6 +208,9 @@ int main(int argc, char **argv) try {
     }
     ui.reset();
     SDL_DestroyRenderer(r);
+#ifndef DEMO_B
+    releaseModelDevice();
+#endif
     SDL_DestroyWindow(window);
     SDL_Quit();
     return 0;

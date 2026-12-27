@@ -21,44 +21,6 @@ void releasePictures() {
         drop(p);
     pictures.clear();
 }
-// Decode by content, not by the name or type a message claims.
-static SDL_Surface *decode(const string &path) {
-    size_t size = 0;
-    auto data = static_cast<Uint8 *>(SDL_LoadFile(path.c_str(), &size));
-    if (!data)
-        return nullptr;
-    auto sane = [](int w, int h) { return w > 0 && h > 0 && w <= 16384 && h <= 16384 && Sint64(w) * h <= 50000000; };
-    SDL_Surface *out = nullptr;
-    int w = 0, h = 0;
-    if (size > 24 && !memcmp(data, "\x89PNG\r\n\x1a\n", 8)) {
-        auto be = [&](int at) { return int(data[at] << 24 | data[at + 1] << 16 | data[at + 2] << 8 | data[at + 3]); };
-        if (sane(be(16), be(20)))
-            if (auto raw = SDL_LoadPNG_IO(SDL_IOFromConstMem(data, size), true)) {
-                out = SDL_ConvertSurface(raw, SDL_PIXELFORMAT_RGBA32);
-                SDL_DestroySurface(raw);
-            }
-    } else if (size > 3 && data[0] == 0xff && data[1] == 0xd8) {
-        auto jpeg = tjInitDecompress();
-        int sub, space;
-        if (jpeg && !tjDecompressHeader3(jpeg, data, size, &w, &h, &sub, &space) && sane(w, h) &&
-            (out = SDL_CreateSurface(w, h, SDL_PIXELFORMAT_RGBA32)) &&
-            tjDecompress2(jpeg, data, size, static_cast<Uint8 *>(out->pixels), w, out->pitch, h, TJPF_RGBA, 0) &&
-            tjGetErrorCode(jpeg) == TJERR_FATAL) {
-            SDL_DestroySurface(out);
-            out = nullptr;
-        }
-        if (jpeg)
-            tjDestroy(jpeg);
-    } else if (WebPGetInfo(data, size, &w, &h) && sane(w, h)) {
-        out = SDL_CreateSurface(w, h, SDL_PIXELFORMAT_RGBA32);
-        if (out && !WebPDecodeRGBAInto(data, size, static_cast<Uint8 *>(out->pixels), size_t(out->pitch) * h, out->pitch)) {
-            SDL_DestroySurface(out);
-            out = nullptr;
-        }
-    }
-    SDL_free(data);
-    return out;
-}
 bool showsPicture(const Conversations::Media &m) const {
     if (!m.image || m.id.empty() || m.mime == "image/gif" || m.mime == "image/svg+xml" || chat.mediaFailed.contains(m.id))
         return false;
@@ -127,6 +89,8 @@ static string bytes(long long n) {
     return n < 1024 ? to_string(n) + " B" : n < 1048576 ? to_string(n / 1024) + " KB" : to_string(n / 1048576) + "." + to_string(n % 1048576 * 10 / 1048576) + " MB";
 }
 void drawMedia(const Conversations::Media &m, Box b, Box clip) {
+    if (m.model)
+        return drawModel(m, b, clip);
     bool over = false;
     if (!m.id.empty()) {
         hitMedia.push_back(m.id);
@@ -360,44 +324,10 @@ int menuX = 0, menuY = 0;
 void openMenu(const string &key, int x, int y) {
     if (!chat.find(key))
         return;
+    closeOverlays();
     menuKey = key;
     menuX = x;
     menuY = y;
-}
-void groupMenu() {
-    auto row = chat.find(menuKey);
-    if (!row) {
-        menuKey.clear();
-        return;
-    }
-    menuGroups.clear();
-    std::vector<string> titles;
-    for (auto &section : chat.sections)
-        if (section.id.starts_with("category:")) {
-            menuGroups.push_back(section.id);
-            titles.push_back(section.title);
-        }
-    menuGroups.push_back("ungrouped");
-    titles.push_back("No group");
-    const int n = titles.size(), room = std::max(1, (s.h - 90) / 34), cols = (n + room - 1) / room;
-    const int w = 230 * cols + 16, h = 46 + std::min(n, room) * 34;
-    hit({0, 0, s.w, s.h}, ChatDismiss);
-    hand = false;
-    Box b{std::clamp(menuX, 10, std::max(10, s.w - w - 10)), std::clamp(menuY, 10, std::max(10, s.h - h - 10)), w, h};
-    rect(b, 0x0b0c1c, 14, 245);
-    surface(b, 16, Glass::Smoke);
-    hit(b, ChatMenu + 999); // Swallow clicks on the frame.
-    hand = false;
-    text("Move to group", b.x + 18, b.y + 21, 12, dim, true);
-    for (int i = 0; i < n; ++i) {
-        Box item{b.x + 8 + i / room * 230, b.y + 38 + i % room * 34, 226, 32};
-        bool here = row->section == menuGroups[i], over = hit(item, ChatMenu + i);
-        if (over || here)
-            surface(item, 12, here ? Glass::Selected : Glass::Clear, over, pressed == ChatMenu + i);
-        text(fit(titles[i], 170, 14), item.x + 12, item.y + 16, 14, fg);
-        if (here)
-            icon("check", item.x + 200, item.y + 8, 16, ice);
-    }
 }
 static string category(const string &section) {
     return section.starts_with("category:") ? section.substr(9) : string{};
@@ -408,7 +338,43 @@ bool extraAction(int a) {
     } else if (a == ChatAttach) {
         pickFiles();
     } else if (a == ChatDismiss) {
-        menuKey.clear();
+        closeOverlays();
+    } else if (a == ChatMic) {
+        if (chat.dictation == Conversations::Quiet)
+            chat.dictate();
+        else
+            stopDictation();
+    } else if (a == ChatAutoRead) {
+        chat.autoRead = !chat.autoRead;
+        if (!chat.autoRead)
+            stopSpeech();
+    } else if (a == ChatDelete || a == ChatHeaderMenu + 1) {
+        askDelete(a == ChatDelete);
+    } else if (a == ChatCancel) {
+        closeOverlays();
+    } else if (a == ChatConfirm) {
+        if (SDL_GetTicks() - confirm.shown >= 350) {
+            if (confirm.chat) {
+                if (chat.dictationKey == confirm.id)
+                    cancelDictation();
+                chat.removeChat(confirm.id);
+            } else
+                chat.removeGroup(category(confirm.id));
+            closeOverlays();
+        }
+    } else if (a == ChatHeaderMenu) {
+        auto name = category(menuSection);
+        closeOverlays();
+        chat.newChat(name);
+    } else if (a >= ChatSpeak && a < ChatHeaderMenu) {
+        bool same = chat.speechId == pressedKey;
+        stopSpeech();
+        if (!same)
+            readAloud(pressedKey);
+    } else if (a >= ChatModelTool && a < ChatSpeak) {
+        modelTool(pressedKey);
+    } else if (a >= ChatModel && a < ChatSpeak) {
+        // The canvas itself handles dragging in modelInput.
     } else if (a >= ChatDecide) {
         auto cut = pressedKey.find('\n');
         auto id = pressedKey.substr(cut + 1);
