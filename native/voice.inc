@@ -215,5 +215,5 @@ void speechButton(const string &id, int x, int cy, Box clipTo) {
     else
         icon(mine ? "stop" : "speaker", x + 5, cy - 7, 14, mine || hot ? fg : dim);
     if (mine)
-        text(preparing ? "Preparing voice…" : "Speaking", x + 32, cy, 11, ice);
+        text(preparing ? "Preparing voice…" : "Speaking", x + 30, cy, 11, ice);
 }

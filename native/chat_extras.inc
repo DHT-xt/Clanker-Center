@@ -21,29 +21,42 @@ void releasePictures() {
         drop(p);
     pictures.clear();
 }
+// Videos and GIFs are shown as a still frame; opening them uses the system player.
+static bool still(const Conversations::Media &m) { return m.mime.starts_with("video/") || m.mime == "image/gif"; }
+static string previewId(const Conversations::Media &m) {
+    return still(m) && !m.id.empty() ? "poster:" + m.id : m.id;
+}
+static Conversations::Media fileMedia(const Conversations::File &f) {
+    bool gif = f.name.size() > 4 && !SDL_strcasecmp(f.name.c_str() + f.name.size() - 4, ".gif");
+    return {"file:" + f.path, f.name, f.video ? "video/file" : gif ? "image/gif" : f.image ? "image/file" : "", f.image, 0, 0, f.size, false};
+}
 bool showsPicture(const Conversations::Media &m) const {
-    if (!m.image || m.id.empty() || m.mime == "image/gif" || m.mime == "image/svg+xml" || chat.mediaFailed.contains(m.id))
+    auto id = previewId(m);
+    if ((!m.image && !still(m)) || id.empty() || m.mime == "image/svg+xml" || chat.mediaFailed.contains(id))
         return false;
-    auto it = pictures.find(m.id);
+    auto it = pictures.find(id);
     return it == pictures.end() || !it->second.failed;
 }
 std::pair<int, int> pictureSize(const Conversations::Media &m) const {
     if (!showsPicture(m))
         return {-1, -1};
-    if (auto it = pictures.find(m.id); it != pictures.end() && it->second.w)
+    if (auto it = pictures.find(previewId(m)); it != pictures.end() && it->second.w)
         return {it->second.w, it->second.h};
     return {m.w, m.h};
 }
 Picture *picture(const Conversations::Media &m, int pw, int ph) {
-    auto &p = pictures[m.id];
+    const string id = previewId(m);
+    if (id.starts_with("file:"))
+        chat.mediaPath[id] = id.substr(5);
+    auto &p = pictures[id];
     p.used = frame;
     if (p.failed)
         return nullptr;
     if (!p.surface) {
-        auto path = chat.mediaPath.find(m.id);
+        auto path = chat.mediaPath.find(id);
         if (path == chat.mediaPath.end()) {
-            chat.fetchMedia(m.id);
-            if (chat.mediaFailed.contains(m.id))
+            chat.fetchMedia(id);
+            if (chat.mediaFailed.contains(id))
                 chat.revision++;
             return nullptr;
         }
@@ -88,11 +101,16 @@ Picture *picture(const Conversations::Media &m, int pw, int ph) {
 static string bytes(long long n) {
     return n < 1024 ? to_string(n) + " B" : n < 1048576 ? to_string(n / 1024) + " KB" : to_string(n / 1048576) + "." + to_string(n % 1048576 * 10 / 1048576) + " MB";
 }
+void playBadge(int cx, int cy, bool hot) {
+    rect({cx - 22, cy - 22, 44, 44}, 0x0b0d18, 22, hot ? 230 : 170);
+    for (int k = 0; k < 16; ++k)
+        rect({cx - 6 + k, cy - 9 + k * 9 / 16, 1, 18 - k * 18 / 16}, fg);
+}
 void drawMedia(const Conversations::Media &m, Box b, Box clip) {
     if (m.model)
         return drawModel(m, b, clip);
     bool over = false;
-    if (!m.id.empty()) {
+    if (!m.id.empty() && !m.id.starts_with("file:")) {
         hitMedia.push_back(m.id);
         over = hit(overlap(b, clip), ChatMedia + int(hitMedia.size()) - 1);
     }
@@ -103,6 +121,8 @@ void drawMedia(const Conversations::Media &m, Box b, Box clip) {
         if (auto p = picture(m, pw, ph)) {
             auto d = snapped(b.x, b.y, pw, ph);
             SDL_RenderTexture(r, p->texture, nullptr, &d);
+            if (still(m))
+                playBadge(b.x + b.w / 2, b.y + b.h / 2, over);
         } else
             text(fit("Loading  " + m.name, b.w - 20, 12), b.x + b.w / 2, b.y + b.h / 2, 12, dim, 0, 2);
         return;
@@ -197,19 +217,55 @@ bool pasteImage() {
     }
     return false;
 }
+int chipHeight() {
+    auto &files = chat.draft().files;
+    if (files.empty())
+        return 0;
+    return std::any_of(files.begin(), files.end(), [](auto &f) { return f.image || f.video; }) ? 82 : 38;
+}
 void fileChips(Box b) {
     auto &files = chat.draft().files;
-    const int n = files.size(), gap = 8, w = std::min(210, (b.w - gap * (n - 1)) / n);
+    const int n = files.size(), gap = 8, fair = (b.w - gap * (n - 1)) / n;
     hitFiles.clear();
+    int x = b.x;
     for (int i = 0; i < n; ++i) {
-        Box c{b.x + i * (w + gap), b.y, w, b.h};
+        auto m = fileMedia(files[i]);
+        const bool seen = files[i].image || files[i].video;
+        const int w = std::min(seen ? 104 : 210, fair), h = seen ? b.h : 32;
+        Box c{x, b.y + b.h - h, w, h};
+        x += w + gap;
         hitFiles.push_back(files[i].path);
+        if (seen) {
+            rect({c.x - 1, c.y - 1, c.w + 2, c.h + 2}, ice, 0, 70);
+            rect(c, 0x0b0d18);
+            if (showsPicture(m)) {
+                // Fill the tile without distortion: draw the whole picture, clipped to it.
+                auto [iw, ih] = pictureSize(m);
+                float k = iw > 0 && ih > 0 ? std::max(float(c.w) / iw, float(c.h) / ih) : 0;
+                int dw = k ? std::lround(iw * k) : c.w, dh = k ? std::lround(ih * k) : c.h;
+                if (auto p = picture(m, pixels(dw), pixels(dh))) {
+                    SDL_Rect area{c.x, c.y, c.w, c.h};
+                    SDL_SetRenderClipRect(r, &area);
+                    auto d = snapped(c.x + (c.w - dw) / 2, c.y + (c.h - dh) / 2, p->pw, p->ph);
+                    SDL_RenderTexture(r, p->texture, nullptr, &d);
+                    SDL_SetRenderClipRect(r, nullptr);
+                } else
+                    spinner(c.x + c.w / 2, c.y + c.h / 2);
+                if (files[i].video)
+                    playBadge(c.x + c.w / 2, c.y + c.h / 2, false);
+            } else
+                text(fit(files[i].name, w - 16, 11), c.x + 8, c.y + c.h / 2, 11, fg);
+            Box x{c.x + c.w - 24, c.y + 4, 20, 20};
+            bool over = chat.editable() && hit(x, ChatDetach + i);
+            rect(x, 0x0b0d18, 10, over ? 255 : 190);
+            icon("close", x.x + 4, x.y + 4, 12, over ? fg : ice);
+            continue;
+        }
         bool over = chat.editable() && hit(c, ChatDetach + i);
         surface(c, 12, Glass::Clear, over);
-        int room = w - 40 - (w > 150 ? 56 : 0);
-        text(fit(files[i].name, std::max(10, room), 12), c.x + 12, c.y + c.h / 2, 12, fg);
+        text(fit(files[i].name, std::max(10, w - 40 - (w > 150 ? 56 : 0)), 12), c.x + 12, c.y + 16, 12, fg);
         if (w > 150)
-            text(bytes(files[i].size), c.x + w - 30, c.y + c.h / 2, 11, dim, 0, 1);
+            text(bytes(files[i].size), c.x + w - 30, c.y + 16, 11, dim, 0, 1);
         icon("close", c.x + w - 24, c.y + 9, 14, over ? fg : dim);
     }
 }
@@ -362,6 +418,10 @@ bool extraAction(int a) {
                 chat.removeGroup(category(confirm.id));
             closeOverlays();
         }
+    } else if (a >= ChatSteps) {
+        if (!openSteps.erase(pressedKey))
+            openSteps.insert(pressedKey);
+        chat.revision++;
     } else if (a == ChatHeaderMenu) {
         auto name = category(menuSection);
         closeOverlays();

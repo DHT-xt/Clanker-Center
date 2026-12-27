@@ -48,7 +48,7 @@ export async function localClient(callbacks) {
     role: 'operator',
     sharedStateMode: 'read-only',
     scopes: ['operator.read', 'operator.write', 'operator.approvals', 'operator.talk'],
-    caps: ['session-scoped-events', 'approvals'],
+    caps: ['session-scoped-events', 'approvals', 'tool-events'],
     requestTimeoutMs: 25000,
     ...callbacks
   });
@@ -60,7 +60,7 @@ const types = {
   png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif',
   pdf: 'application/pdf', zip: 'application/zip', json: 'application/json', txt: 'text/plain',
   log: 'text/plain', md: 'text/markdown', csv: 'text/csv', html: 'text/html', mp4: 'video/mp4',
-  glb: 'model/gltf-binary', gltf: 'model/gltf+json', webm: 'video/webm', mp3: 'audio/mpeg', wav: 'audio/wav', ogg: 'audio/ogg'
+  glb: 'model/gltf-binary', gltf: 'model/gltf+json', webm: 'video/webm', mov: 'video/quicktime', mkv: 'video/x-matroska', m4v: 'video/x-m4v', avi: 'video/x-msvideo', mp3: 'audio/mpeg', wav: 'audio/wav', ogg: 'audio/ogg'
 };
 const extension = name => extname(name).slice(1).toLowerCase();
 const mimeOf = name => types[extension(name)] ?? 'application/octet-stream';
@@ -181,8 +181,40 @@ function media(p) {
     size: a.sizeBytes ?? 0
   };
 }
+const actions = {
+  exec: 'Run command', bash: 'Run command', process: 'Check command', read: 'Read file', write: 'Write file',
+  edit: 'Edit file', apply_patch: 'Edit files', ls: 'List folder', grep: 'Search files', glob: 'Find files',
+  web_search: 'Search the web', websearch: 'Search the web', web_fetch: 'Open page', webfetch: 'Open page',
+  image_generate: 'Create image', view_image: 'Look at image', memory_search: 'Search memory', toolsearch: 'Find tool'
+};
+// One line describing a tool call: what it is for and what it runs. Its output is never included.
+export function step(id, name, args, state) {
+  const short = string(name).replace(/^mcp__[^_]+(?:_[^_]+)*__/, ''), a = args && typeof args === 'object' ? args : {};
+  const flat = x => string(x).replace(/\s+/g, ' ').trim();
+  const detail = [a.command, a.cmd, a.path, a.file_path, a.query, a.url, a.pattern, a.prompt, a.action].map(flat).find(Boolean);
+  const label = flat(a.title) || flat(a.description) || actions[short.toLowerCase()] || short.replace(/_+/g, ' ') || 'Tool';
+  return {tool: {id: string(id), label: label.slice(0, 160), detail: (detail ?? '').slice(0, 400), state}};
+}
+// Saved outcomes by call id. Runtimes store results as content blocks or as separate rows.
+function outcomes(messages) {
+  const found = new Map();
+  for (const m of messages) {
+    if (m.toolCallId) found.set(m.toolCallId, !!m.isError);
+    if (Array.isArray(m.content))
+      for (const p of m.content)
+        if (p?.type === 'tool_result' || p?.type === 'toolResult') found.set(p.tool_use_id ?? p.toolCallId, !!(p.is_error ?? p.isError));
+  }
+  return found;
+}
+// Two views of one growing reply: a snapshot and the pieces heard live before it arrived.
+export function join2(snapshot, heard) {
+  if (!heard || snapshot.includes(heard)) return snapshot;
+  for (let n = Math.min(snapshot.length, heard.length); n > 0; --n)
+    if (snapshot.endsWith(heard.slice(0, n))) return snapshot + heard.slice(n);
+  return heard.startsWith(snapshot) ? heard : snapshot + heard;
+}
 // Text and media in message order. Hidden reasoning and tool output never leave this function.
-export function parts(m) {
+export function parts(m, results = new Map(), running = false) {
   const body = content(m);
   if (!m || !['user', 'assistant'].includes(m.role) || m.isReasoning || m.display === false) return [];
   const facts = m.role === 'user' && Array.isArray(m.__openclaw?.media) ? m.__openclaw.media : [];
@@ -196,6 +228,10 @@ export function parts(m) {
         last?.text ? last.text += '\n' + p.text : list.push({text: p.text});
       else if (/^(image|image_url|input_image|attachment|video|audio|file|document)$/.test(p?.type))
         list.push({media: media(p)});
+      else if (/^(toolcall|tool_use)$/i.test(p?.type)) {
+        const known = results.has(p.id);
+        list.push(step(p.id, p.name, p.arguments ?? p.input, known ? results.get(p.id) ? 'failed' : 'done' : running ? 'running' : 'done'));
+      }
     }
   if (!facts.length && m.role === 'user' && Array.isArray(m.content))
     for (const p of m.content)
@@ -253,6 +289,42 @@ export function bridge(client, out, files = {}) {
   let approver = false, talker = false;
   let dictation = null, speech = 0, converting = Promise.resolve();
   const modelFacts = new Map();
+  // The reply being written: text pieces and tool calls, placed by their offset in the text.
+  let live = null, finished = '', saved = {texts: [], ids: new Set()};
+  function liveRun(run) {
+    if (!live || live.run !== run) live = {run, text: '', tools: [], whole: false};
+    return live;
+  }
+  function noteTool(target, d) {
+    if (!d?.toolCallId) return;
+    let t = target.tools.find(x => x.id === d.toolCallId);
+    if (!t) {
+      t = {id: d.toolCallId, name: d.name, args: d.args, at: d.bufferEnd ?? d.textLengthBeforeTool ?? target.text.length, state: 'running'};
+      target.tools.push(t);
+    }
+    if (d.args) t.args = d.args;
+    if (d.phase === 'result' || d.phase === 'end') t.state = d.isError ? 'failed' : 'done';
+  }
+  function showLive() {
+    if (!live || !selected) return;
+    let from = 0;
+    for (const text of saved.texts) {
+      const at = live.text.indexOf(text, from);
+      if (at >= 0) from = at + text.length;
+    }
+    const list = [], add = text => {
+      if (text.trim()) list.push({text: text.trim()});
+    };
+    let at = from;
+    for (const t of live.tools.filter(t => !saved.ids.has(t.id)).sort((a, b) => a.at - b.at)) {
+      const cut = Math.max(at, Math.min(t.at, live.text.length));
+      add(live.text.slice(at, cut));
+      at = cut;
+      list.push(step(t.id, t.name, t.args, t.state));
+    }
+    add(live.text.slice(at));
+    if (list.length) out({type: 'stream', key: selected, text: live.text.slice(from).trim(), parts: list});
+  }
   let selected = '', generation = 0, online = false, writable = false, version = 0;
   let groups = {}, catalog = new Map(), current = null, timer, listTimer, issued = 0;
   const ownRuns = new Map();
@@ -292,20 +364,22 @@ export function bridge(client, out, files = {}) {
     if (!key || !online) return;
     const cursor = older ? current?.cursor : undefined;
     if (older && !cursor) return;
-    const data = await call('chat.history', {sessionKey: key, limit: 80, maxBytes: 393216, cursor});
+    const data = await call('chat.history', {sessionKey: key, limit: 160, maxBytes: 786432, cursor});
     if (key !== selected || rev !== generation || !online || (!older && seq < current?.last)) return;
     const info = data.sessionInfo ?? {}, id = data.sessionId;
     if (!id || data.sessionKey !== key) throw Error('session');
     const messages = [];
     const typed = new Set(data.messages.filter(m => m.role === 'user' && !m.__openclaw?.importedFrom).map(content));
-    for (const m of data.messages) {
+    const working = !!(info.hasActiveRun || data.inFlightRun), results = outcomes(data.messages);
+    const turn = data.messages.findLastIndex(m => m.role === 'user' && content(m));
+    for (const [index, m] of data.messages.entries()) {
       // CLI runtimes import their own copy of a prompt that had files; the original is already here.
       if (m.role === 'user' && m.__openclaw?.importedFrom) {
         const echo = content(m);
         if (echo.startsWith('[media attached') && typed.has(echo.replace(/^(\[media attached[^\n]*\n?)+/, '').trim()))
           continue;
       }
-      const list = parts(m), text = content(m);
+      const list = parts(m, results, working && index > turn), text = content(m);
       list.push(...await localModels(text, list));
       if (!list.length) continue;
       for (const p of list)
@@ -322,7 +396,23 @@ export function bridge(client, out, files = {}) {
     if (reset) current = {id, expanded: false};
     if (older && !reset) current.expanded = true;
     if (!current.expanded || older) current.cursor = data.olderCursor || '';
-    if (!older) current.last = seq;
+    if (!older) {
+      current.last = seq;
+      const recent = data.messages.slice(turn + 1).filter(m => m.role === 'assistant');
+      saved = {
+        texts: recent.map(content).filter(Boolean),
+        ids: new Set(recent.flatMap(m => Array.isArray(m.content) ? m.content : []).filter(p => /^(toolcall|tool_use)$/i.test(p?.type)).map(p => p.id))
+      };
+      const run = data.inFlightRun;
+      if (run) {
+        const target = liveRun(run.runId), text = string(run.text);
+        target.text = target.whole ? text.length > target.text.length ? text : target.text : join2(text, target.text);
+        target.whole = true;
+        for (const e of run.events ?? [])
+          if (e.stream === 'tool') noteTool(target, e.data);
+      } else if (!working)
+        live = null;
+    }
     current.disabled = !!info.sendDisabledReason;
     const active = !!(info.hasActiveRun || data.inFlightRun);
     if (!active && !older && ownRuns.get(key)?.seen) ownRuns.delete(key);
@@ -342,6 +432,7 @@ export function bridge(client, out, files = {}) {
       model: model(info),
       canStop: !!ownRuns.get(key)
     });
+    if (!older && live) showLive();
   }
   async function localModels(text, list) {
     const out = [];
@@ -481,13 +572,20 @@ export function bridge(client, out, files = {}) {
     if (join(root, basename(path)) !== path) throw Error('path');
     return path;
   }
-  async function load(id) {
+  async function load(id, max = 12 * MiB) {
     const item = known.get(id);
     if (id.startsWith('inbound:')) return inbound(id);
     const ext = Object.keys(types).find(k => types[k] === item.mime) ?? 'bin';
     const path = join(files.dir, createHash('sha256').update(id).digest('hex').slice(0, 32) + '.' + ext);
-    await writeFile(path, await bytes(id, 12 * MiB), {mode: 0o600});
+    await writeFile(path, await bytes(id, /^video\//.test(item.mime) ? 256 * MiB : max), {mode: 0o600});
     return path;
+  }
+  // A still frame for videos and GIFs, sent or received.
+  async function poster(id, path) {
+    path ||= await load(id, 256 * MiB);
+    const target = join(files.dir, createHash('sha256').update('poster:' + id + path).digest('hex').slice(0, 32) + '.png');
+    await files.poster(path, target);
+    return target;
   }
   async function save(id) {
     const item = known.get(id);
@@ -526,6 +624,8 @@ export function bridge(client, out, files = {}) {
     const old = selected, rev = ++generation;
     selected = key;
     current = null;
+    live = null;
+    saved = {texts: [], ids: new Set()};
     clearTimeout(timer);
     timer = null;
     if (old && old !== key) call('sessions.messages.unsubscribe', {key: old}).catch(() => {});
@@ -562,6 +662,16 @@ export function bridge(client, out, files = {}) {
       if (!dictation) return;
       dictation.silent ||= op === 'dictate-cancel';
       await finish(dictation);
+      return;
+    }
+    if (op === 'poster') {
+      const id = string(m.id), path = string(m.path);
+      try {
+        if (!path && !known.has(id)) throw Error('unknown');
+        out({type: 'media', id: 'poster:' + id, path: await poster(id, path)});
+      } catch {
+        out({type: 'media-error', id: 'poster:' + id, op});
+      }
       return;
     }
     if (op === 'media' || op === 'save') {
@@ -748,6 +858,7 @@ export function bridge(client, out, files = {}) {
       const key = p.sessionKey ?? p.key;
       if (event === 'chat' && ['final', 'aborted', 'error'].includes(p.state)) {
         if (ownRuns.get(key)?.run === p.runId) ownRuns.delete(key);
+        if (key === selected) finished = string(p.runId);
         if (key === selected) {
           out({type: 'end', key, failed: p.state === 'error'});
           refresh(180);
@@ -756,10 +867,26 @@ export function bridge(client, out, files = {}) {
         return;
       }
       if (key !== selected || !selected) return;
+      if (finished && p.runId === finished && event !== 'session.message') return; // Late events must not reopen a reply.
       if (event === 'session.message' || event === 'session.lifecycle') refresh();
       if (event === 'chat' && p.state === 'delta') {
-        const text = content({role: 'assistant', ...p.message});
-        if (text) out({type: 'stream', key, text});
+        // Only the first delta (and replacements) carry the message. The rest just append.
+        const target = liveRun(p.runId), full = p.message?.content;
+        if (full !== undefined) {
+          target.text = typeof full === 'string' ? full : full.filter(v => v?.type === 'text' && !v.isReasoning).map(v => string(v.text)).join('\n');
+          target.whole = true;
+        } else if (p.replace) {
+          target.text = string(p.deltaText);
+          target.whole = true;
+        } else
+          target.text += string(p.deltaText);
+        if (target.whole) showLive();
+        else refresh(60); // Joined halfway: fetch the beginning first.
+      }
+      if ((event === 'agent' && p.stream === 'tool') || event === 'session.tool') {
+        const target = liveRun(p.runId);
+        noteTool(target, p.data);
+        if (target.whole || !target.text) showLive();
       }
     }
   };
@@ -778,6 +905,11 @@ async function main() {
       const script = join(dirname(fileURLToPath(import.meta.url)), 'to_glb.py');
       await run('blender', ['-b', '--factory-startup', '--disable-autoexec', '--python-exit-code', '3', '--python', script, '--', from, to],
           {timeout: 180000, maxBuffer: 32 * MiB, cwd: dir});
+    },
+    async poster(from, to) {
+      const shot = at => run('ffmpeg', ['-v', 'error', '-y', '-protocol_whitelist', 'file', '-ss', at, '-i', 'file:' + from, '-frames:v', '1', '-vf', "scale='min(960,iw)':-2", to], {timeout: 30000});
+      await shot('0.5').then(() => stat(to)).catch(() => shot('0'));
+      await stat(to);
     },
     async wav(data, path) {
       if (data.subarray(0, 4).toString('latin1') === 'RIFF') return writeFile(path, data, {mode: 0o600});

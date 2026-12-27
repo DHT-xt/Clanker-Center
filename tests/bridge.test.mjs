@@ -4,7 +4,7 @@ import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 
-import {bridge, modelPaths, mulaw, parts, readAttachments, sections, speakable, speechPieces} from '../gateway/bridge.mjs';
+import {bridge, join2, modelPaths, mulaw, parts, readAttachments, sections, speakable, speechPieces} from '../gateway/bridge.mjs';
 
 const dir = await mkdtemp(join(tmpdir(), 'clanker-test-'));
 
@@ -15,7 +15,7 @@ const rows = [
   {key: 'agent:main:dashboard:background', kind: 'direct', isBackground: true}
 ];
 const calls = [], events = [];
-let modelText = '', failDelete = false, converted = 0;
+let modelText = '', inFlight, failDelete = false, converted = 0;
 const adapter = bridge(
     {
       async request(method, p) {
@@ -51,6 +51,7 @@ const adapter = bridge(
                 {role: 'toolResult', content: 'internal'},
                 ...modelText ? [{role: 'assistant', content: modelText}] : []
               ],
+              inFlightRun: inFlight,
               olderCursor: 'prev',
               sessionInfo: {model: 'Test'}
             };
@@ -202,9 +203,40 @@ callbacks.onEvent({
       {sessionKey: key, state: 'delta', message: {role: 'assistant', content: [{type: 'text', text: 'Olá!'}]}}
 });
 assert.equal(events.at(-1).text, 'Olá!');
+// Only the first delta repeats the whole message; later ones append. Tool calls sit where they happened.
+const agent = (event, payload) => callbacks.onEvent({event, payload: {sessionKey: key, runId: 'r2', ...payload}});
+const said = text => agent('chat', {state: 'delta', deltaText: text});
+agent('chat', {state: 'delta', deltaText: 'Vou', message: {role: 'assistant', content: [{type: 'text', text: 'Vou'}]}});
+said(' procurar a cad');
+said('eira no Blender.');
+assert.equal(events.at(-1).text, 'Vou procurar a cadeira no Blender.');
+const tool = (phase, id, more = {}) => agent('agent', {stream: 'tool', data: {phase, toolCallId: id, name: 'mcp__openclaw__exec', ...more}});
+tool('start', 't1', {args: {command: 'ls  -la\n/work', title: 'Listar'}});
+assert.deepEqual(events.at(-1).parts[1], {tool: {id: 't1', label: 'Listar', detail: 'ls -la /work', state: 'running'}});
+tool('result', 't1', {isError: true, result: {content: [{type: 'text', text: 'SECRET OUTPUT'}]}});
+said('\n\nAchei.');
+assert.deepEqual(events.at(-1).parts.map(p => p.text ?? p.tool.state), ['Vou procurar a cadeira no Blender.', 'failed', 'Achei.']);
+assert.ok(!JSON.stringify(events).includes('SECRET OUTPUT'));
+agent('chat', {state: 'delta', replace: true, deltaText: 'Recomeço'});
+assert.equal(events.at(-1).text, 'Recomeço');
+// Joining a run halfway waits for the beginning instead of showing a fragment.
+const shownBefore = events.filter(e => e.type === 'stream').length;
+callbacks.onEvent({event: 'chat', payload: {sessionKey: key, runId: 'r3', state: 'delta', deltaText: 'do texto'}});
+assert.equal(events.filter(e => e.type === 'stream').length, shownBefore);
+inFlight = {runId: 'r3', text: 'Começo do', events: [{stream: 'tool', data: {phase: 'start', toolCallId: 'x', name: 'read', args: {path: '/a'}, bufferEnd: 0}}]};
+await command({op: 'refresh'});
+assert.deepEqual(events.at(-1).parts, [{tool: {id: 'x', label: 'Read file', detail: '/a', state: 'running'}}, {text: 'Começo do texto'}]);
+inFlight = undefined;
+assert.equal(join2('abc', 'bc'), 'abc');
+assert.equal(join2('abc', 'cde'), 'abcde');
+const run = parts({role: 'assistant', content: [{type: 'text', text: 'A'}, {type: 'toolcall', id: 'k', name: 'Bash', arguments: {command: 'pwd'}}, {type: 'tool_result', content: 'hidden'}]}, new Map([['k', false]]));
+assert.deepEqual(run, [{text: 'A'}, {tool: {id: 'k', label: 'Run command', detail: 'pwd', state: 'done'}}]);
 await command({op: 'stop', key, id: 'sid1'});
 assert.deepEqual(calls.at(-1), ['chat.abort', {sessionKey: key, runId: 'our-run'}]);
 callbacks.onEvent({event: 'chat', payload: {sessionKey: key, state: 'final', runId: 'our-run'}});
+const closedAt = events.length;
+callbacks.onEvent({event: 'agent', payload: {sessionKey: key, runId: 'our-run', stream: 'tool', data: {phase: 'result', toolCallId: 'late', name: 'exec'}}});
+assert.equal(events.length, closedAt);
 // 3D files mentioned in text, including links, quotes and spaces; near misses are ignored.
 assert.deepEqual(modelPaths('Saved `/a/My Dir/x.blend`, [here](file:///t/a%20b.glb), /t/c.fbx. and /t/d.glb.bak or rel/e.glb').sort(),
                  ['/a/My Dir/x.blend', '/t/a b.glb', '/t/c.fbx']);
@@ -275,4 +307,4 @@ await command({op: 'send', key, id: 'sid1', text: 'No retry'});
 assert.equal(sends(), before);
 await rm(dir, {recursive: true});
 console.log(
-    'OK: groups, media, 3D paths, speech, dictation, deletion, attachments, approvals, simulated create, history filtering, stale session, UTF-8 send, no delivery, stream, exact abort, offline');
+    'OK: groups, streaming, tool steps, media, 3D paths, speech, dictation, deletion, attachments, approvals, simulated create, history filtering, stale session, UTF-8 send, no delivery, stream, exact abort, offline');

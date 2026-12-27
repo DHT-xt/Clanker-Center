@@ -30,10 +30,15 @@ struct Conversations {
         long long size = 0;
         bool model = false;
     };
+    struct Step {
+        Str id, label, detail, state;
+    };
     struct Part {
         Str text;
         Media media;
         bool isMedia = false;
+        Step step{};
+        bool isStep = false;
     };
     struct Message {
         Str id, body;
@@ -43,7 +48,7 @@ struct Conversations {
     struct File {
         Str path, name;
         long long size = 0;
-        bool image = false, temporary = false;
+        bool image = false, temporary = false, video = false;
     };
     struct Draft {
         Str text;
@@ -56,6 +61,26 @@ struct Conversations {
         long long expires = 0;
         Uint64 shown = 0;
     };
+    std::vector<Part> live; // The reply being written, text and tool calls in order.
+    static std::vector<Part> readParts(const Json &list) {
+        std::vector<Part> out;
+        for (auto &p : list) {
+            Part part;
+            if (p.contains("media")) {
+                auto &v = p["media"];
+                part.isMedia = true;
+                part.media = {v.at("id"), v.at("name"), v.at("mime"), v.at("image"),
+                              v.at("w"),  v.at("h"),    v.at("size"), v.value("model", false)};
+            } else if (p.contains("tool")) {
+                auto &v = p["tool"];
+                part.isStep = true;
+                part.step = {v.at("id"), v.at("label"), v.at("detail"), v.at("state")};
+            } else
+                part.text = p.at("text");
+            out.push_back(std::move(part));
+        }
+        return out;
+    }
     std::vector<Approval> approvals;
     // 3D: file ready for the viewer, and why a model cannot be shown.
     std::map<Str, Str> modelPath, modelError;
@@ -145,6 +170,8 @@ struct Conversations {
         for (auto &c : ext)
             c = SDL_tolower(c);
         f.image = ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".webp" || ext == ".gif";
+        for (auto kind : {".mp4", ".webm", ".mov", ".mkv", ".m4v", ".avi"})
+            f.video |= ext == kind;
         auto &files = draft().files;
         long long total = f.size;
         for (auto &v : files) {
@@ -163,7 +190,14 @@ struct Conversations {
     void fetchMedia(const Str &id) {
         if (!id.empty() && online && !mediaPath.contains(id) && !mediaFailed.contains(id) &&
             mediaAsked.insert(id).second)
-            request({{"op", "media"}, {"key", key}, {"id", id}});
+{
+            if (id.starts_with("poster:file:"))
+                request({{"op", "poster"}, {"id", id.substr(7)}, {"path", id.substr(12)}});
+            else if (id.starts_with("poster:"))
+                request({{"op", "poster"}, {"id", id.substr(7)}});
+            else
+                request({{"op", "media"}, {"key", key}, {"id", id}});
+        }
     }
     void move(const Str &target, const Str &category) {
         if (online && write && find(target))
@@ -288,6 +322,7 @@ struct Conversations {
         messages.clear();
         notice.clear();
         stream.clear();
+        live.clear();
         model.clear();
         loading = true;
         focused = false;
@@ -420,6 +455,7 @@ struct Conversations {
                 sessionId.clear();
                 messages.clear();
                 stream.clear();
+                live.clear();
                 active = canStop = false;
                 disabled = true;
                 revision++;
@@ -536,6 +572,7 @@ struct Conversations {
         }
         if (type == "stream") {
             stream = e.at("text");
+            live = e.contains("parts") ? readParts(e["parts"]) : std::vector<Part>{};
             if (!active)
                 since = now();
             active = true;
@@ -566,8 +603,10 @@ struct Conversations {
             active = e.at("active");
             since = e.at("started");
             canStop = e.at("canStop");
-            if (!active)
+            if (!active) {
                 stream.clear();
+                live.clear();
+            }
         }
         if (initial)
             focused = !disabled;
@@ -576,17 +615,7 @@ struct Conversations {
 {
             Message msg{m.at("id"), m.at("text"), m.at("user")};
             if (m.contains("parts"))
-                for (auto &p : m["parts"]) {
-                    Part part;
-                    if (p.contains("media")) {
-                        auto &v = p["media"];
-                        part.isMedia = true;
-                        part.media = {v.at("id"), v.at("name"), v.at("mime"), v.at("image"),
-                                      v.at("w"),  v.at("h"),    v.at("size"), v.value("model", false)};
-                    } else
-                        part.text = p.at("text");
-                    msg.parts.push_back(std::move(part));
-                }
+                msg.parts = readParts(m["parts"]);
             batch.push_back(std::move(msg));
         }
         if (older) {

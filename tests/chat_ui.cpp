@@ -217,6 +217,14 @@ int main(int argc, char **argv) {
         assert(!chat.attach("0", root + dir + "sample.jpg") && !chat.attach("0", root + "native") && !chat.attach("other", root + "README.md"));
         chat.notice.clear();
         draw((dir + "media.png").c_str());
+        assert(view->chipHeight() == 82 && view->pictures.at("file:" + root + dir + "sample.jpg").texture);
+        assert(chat.attach("0", root + dir + "clip.mp4"));
+        chat.mediaPath["poster:file:" + root + dir + "clip.mp4"] = root + dir + "home.png"; // Stands in for ffmpeg.
+        draw();
+        draw((dir + "chips.png").c_str());
+        assert(view->pictures.at("poster:file:" + root + dir + "clip.mp4").texture);
+        chat.draft().files.pop_back();
+        draw();
         // An inert child lets requests queue up for inspection. Nothing reaches OpenClaw.
         const char *idle[] = {"sleep", "60", nullptr};
         chat.child = SDL_CreateProcess(idle, true);
@@ -355,6 +363,39 @@ int main(int argc, char **argv) {
         clickAction(Native::ChatSpeak);
         assert(chat.speechId.empty() && chat.queue.find("speak-stop") != string::npos);
         chat.queue.clear();
+        // One reply: sentences with quiet steps between them, and a bubble for the person on the right.
+        chat.messages = {{"q", "Show me the chair that was made in Blender", true}};
+        chat.active = true;
+        chat.since = chat.now() - 7000;
+        Conversations::Json list = Conversations::Json::array();
+        list.push_back({{"text", "I will look for the chair among the Blender files."}});
+        auto step = [&](int i, const char *state) {
+            list.push_back({{"tool", {{"id", "s" + to_string(i)}, {"label", i % 2 ? "List the models in the folder" : "Read file"},
+                                      {"detail", i % 2 ? "find /work/models -iname '*chair*.blend' -printf '%TF %p\\n' | sort -r | head -20 && du -sh /work/models/SampleChair" : "/work/models/SampleChair/README.md"},
+                                      {"state", state}}}});
+        };
+        step(1, "done");
+        step(2, "failed");
+        list.push_back({{"text", "I found the **Sample Chair**. Opening the file."}});
+        for (int i = 3; i < 10; ++i) step(i, i == 9 ? "running" : "done");
+        chat.receive({{"type", "stream"}, {"key", "0"}, {"text", "x"}, {"parts", list}});
+        draw((dir + "steps.png").c_str());
+        assert(view->blocks.size() == 2 && view->blocks[0].user && view->blocks[0].width < 420 && view->hitSpeech.empty());
+        assert(view->hitSteps.size() == 1);
+        int folded = view->blocks[1].height;
+        clickAction(Native::ChatSteps);
+        assert(view->blocks[1].height > folded + 60);
+        clickAction(Native::ChatSteps);
+        assert(view->blocks[1].height == folded);
+        chat.active = false;
+        chat.stream.clear();
+        chat.live.clear();
+        chat.messages = {{"q", "Oi", true}, {"r1", "Primeiro.", false}, {"r2", "Pronto.", false}, {"q2", string(400, 'a') + " fim", true}};
+        chat.revision++;
+        draw((dir + "bubbles.png").c_str());
+        assert(view->blocks.size() == 3 && view->hitSpeech.size() == 1 && view->hitSpeech[0] == "r2");
+        for (auto &[box, a] : view->hits) // Reading sits under the reply.
+            if (a == Native::ChatSpeak) assert(box.y > view->transcriptBox.y + view->blocks[0].height + 34);
         // 3D models.
         auto shape = [&](const char *name, long long size = 1000) {
             string id = string("local:") + name;

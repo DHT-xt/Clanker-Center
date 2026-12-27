@@ -7,6 +7,7 @@
 #include <deque>
 #include <filesystem>
 #include <mutex>
+#include <set>
 #include <unistd.h>
 #include <ft2build.h>
 #include FT_FREETYPE_H
@@ -450,6 +451,7 @@ class Native : public UI {
         hitModels.clear();
         hitTools.clear();
         hitSpeech.clear();
+        hitSteps.clear();
         modelsMoving = false;
         hoverLink.clear();
         for (auto &row : chat.rows) hitKeys.push_back(row.key);

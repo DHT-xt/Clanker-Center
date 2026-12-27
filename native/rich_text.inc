@@ -7,12 +7,13 @@ struct RichLine {
     string body;
     std::vector<Span> spans;
     int size = 15, height = 22, indent = 0;
-    enum { Text, Code, Quote, Rule, Table, Media } kind = Text;
+    enum { Text, Code, Quote, Rule, Table, Media, Step, Fold } kind = Text;
     string marker;
     std::vector<std::vector<RichLine>> cells{}; // Table row: wrapped lines per column.
     std::vector<int> columns{};
     bool head = false;
     int media = -1, w = 0, h = 0;
+    Conversations::Step step{};
 };
 struct Block {
     string source;
@@ -21,8 +22,9 @@ struct Block {
     std::vector<RichLine> lines;
     std::vector<string> links;
     std::vector<Conversations::Media> media;
-    int height = 0;
+    int height = 0, width = 0; // Width of the bubble around a person's message.
 };
+std::set<string> openSteps;
 std::vector<Block> blocks;
 int laidOut = -1, layoutWidth = 0, totalHeight = 0;
 std::function<bool(const string &)> openLink = [](const string &url) { return SDL_OpenURL(url.c_str()); };
@@ -233,19 +235,98 @@ void layoutText(Block &block, string source, bool user, int width) {
         flow(block, std::move(line), width - (code ? 12 : 0));
     }
 }
+int lineWidth(const RichLine &line) {
+    int w = line.kind == RichLine::Media ? line.w : 0;
+    for (int c : line.columns)
+        w += c + 20;
+    for (auto &span : line.spans)
+        w += measure(line.body.substr(span.start, span.end - span.start), line.size, span.font);
+    return w + line.indent;
+}
 Block layoutBlock(const string &source, const std::vector<Part> &parts, bool user, int width) {
-    Block block{source, user, {}, {}, {}, {}, 0};
-    for (auto &part : parts)
-        part.isMedia ? layoutMedia(block, part.media, width) : layoutText(block, part.text, user, width);
-    block.height = 56;
-    for (auto &line : block.lines)
+    Block block{source, user, {}, {}, {}, {}, 0, 0};
+    auto gap = [&](int h) {
+        RichLine space;
+        space.height = h;
+        block.lines.push_back(space);
+    };
+    for (size_t i = 0; i < parts.size(); ++i) {
+        auto &part = parts[i];
+        if (part.isStep) {
+            // Long stretches of work keep only the latest steps in view until opened.
+            size_t end = i;
+            while (end < parts.size() && parts[end].isStep)
+                ++end;
+            const string first = part.step.id;
+            const bool open = openSteps.contains(first);
+            const size_t hidden = end - i > 4 && !open ? end - i - 3 : 0;
+            if (end - i > 4) {
+                RichLine fold;
+                fold.kind = RichLine::Fold;
+                fold.height = 24;
+                fold.body = open ? "Hide steps" : to_string(hidden) + " earlier steps";
+                fold.marker = first;
+                block.lines.push_back(fold);
+            }
+            for (size_t k = i + hidden; k < end; ++k) {
+                RichLine line;
+                line.kind = RichLine::Step;
+                line.height = 24;
+                line.step = parts[k].step;
+                block.lines.push_back(line);
+            }
+            i = end - 1;
+            if (end < parts.size())
+                gap(8);
+        } else {
+            part.isMedia ? layoutMedia(block, part.media, width) : layoutText(block, part.text, user, width);
+            if (i + 1 < parts.size() && !part.isMedia)
+                gap(parts[i + 1].isMedia ? 6 : 10);
+        }
+    }
+    for (auto &line : block.lines) {
         block.height += line.height;
+        block.width = std::max(block.width, lineWidth(line));
+    }
+    block.height += user ? 36 : 56;
+    block.width = std::min(width, block.width) + 32;
     return block;
+}
+// Quiet by design: what the agent is running, under what it says.
+void stepLine(const RichLine &line, int x, int y, int width) {
+    const int cy = y + line.height / 2;
+    const bool running = line.step.state == "running" && working(), failed = line.step.state == "failed";
+    if (running)
+        spinner(x + 7, cy);
+    else
+        icon(failed ? "close" : "code", x, cy - 7, 14, failed ? 0xff9aa8 : dim);
+    string label = fit(line.step.label, line.step.detail.empty() ? width - 26 : std::max(120, width * 45 / 100), 13);
+    int left = x + 24, w = measure(label, 13);
+    SDL_Color quiet{Uint8(dim >> 16), Uint8(dim >> 8), Uint8(dim), 255};
+    auto fade = [&](float k) { // Blend toward the panel, so text keeps clean edges.
+        auto mix = [&](int c, int to) { return Uint32(c * k + to * (1 - k)); };
+        return mix(quiet.r, 0x1c) << 16 | mix(quiet.g, 0x1c) << 8 | mix(quiet.b, 0x34);
+    };
+    text(label, left, cy, 13, failed ? 0xe0909c : fade(running ? 1.f : .72f));
+    if (!line.step.detail.empty())
+        text(fit(line.step.detail, std::max(20, width - (left - x) - w - 14), 12, 3), left + w + 12, cy, 12,
+             fade(running ? .78f : .52f), 3);
 }
 void richLine(const Block &block, const RichLine &line, int x, int y, int width, Box clip) {
     int cy = y + line.height / 2, left = x + line.indent;
     if (line.kind == RichLine::Rule)
         return divider(x, cy, width);
+    if (line.kind == RichLine::Step)
+        return stepLine(line, x, y, width);
+    if (line.kind == RichLine::Fold) {
+        hitSteps.push_back(line.marker);
+        int w = measure(line.body, 12) + 34, action = ChatSteps + int(hitSteps.size()) - 1;
+        bool over = hit(overlap({x, y, w, line.height}, clip), action), open = line.body[0] == 'H';
+        for (int k = 0; k < 5; ++k)
+            open ? rect({x + 3 + k, cy - 2 + k, 9 - 2 * k, 1}, dim) : rect({x + 5 + k, cy - 4 + k, 1, 9 - 2 * k}, dim);
+        text(line.body, x + 24, cy, 12, over ? fg : dim);
+        return;
+    }
     if (line.kind == RichLine::Media)
         return drawMedia(block.media[line.media], {x, y, line.w, line.h}, clip);
     if (line.kind == RichLine::Table)
@@ -286,7 +367,7 @@ void transcript(Box b) {
         layoutWidth = b.w;
         blocks.clear();
         totalHeight = 0;
-        auto add = [&](const string &body, std::vector<Part> parts, bool user) {
+        auto add = [&](const string &body, std::vector<Part> parts, bool user, const string &id = {}) {
             if (parts.empty())
                 parts.push_back({body, {}, false});
             string source;
@@ -294,30 +375,58 @@ void transcript(Box b) {
                 if (p.isMedia) {
                     auto [w, h] = pictureSize(p.media);
                     source += "\x01" + p.media.id + "\x01" + p.media.name + "\x01" + to_string(w) + "x" + to_string(h);
-                } else
-                    source += p.text;
+                } else if (p.isStep)
+                    source += "\x02" + p.step.id + p.step.state + p.step.label + p.step.detail + (openSteps.contains(p.step.id) ? "+" : "");
+                else
+                    source += "\x03" + p.text;
             }
             size_t i = blocks.size();
             if (i < old.size() && old[i].user == user && old[i].source == source)
                 blocks.push_back(std::move(old[i]));
             else
-                blocks.push_back(layoutBlock(source, parts, user, b.w - 52));
-            totalHeight += blocks.back().height;
+                blocks.push_back(layoutBlock(source, parts, user, user ? std::min(760, b.w * 72 / 100) - 32 : b.w - 52));
+            blocks.back().id = id;
+            totalHeight += blocks.back().height + (id.empty() ? 0 : 24);
+        };
+        // Everything the agent does between two messages of yours reads as one reply.
+        std::vector<Part> reply;
+        string spoken;
+        auto flush = [&]() {
+            if (!reply.empty())
+                add("", std::move(reply), false, spoken);
+            reply.clear();
+            spoken.clear();
         };
         for (auto &m : chat.messages) {
-            add(m.body, m.parts, m.user);
-            blocks.back().id = m.body.empty() ? "" : m.id;
+            auto parts = m.parts;
+            if (parts.empty())
+                parts.push_back({m.body, {}, false});
+            if (m.user) {
+                flush();
+                add(m.body, std::move(parts), true);
+                continue;
+            }
+            if (!m.body.empty())
+                spoken = m.id;
+            for (auto &p : parts)
+                reply.push_back(std::move(p));
         }
         if (!chat.submitted.empty() || !chat.sentFiles.empty()) {
+            flush();
             std::vector<Part> parts;
             if (!chat.submitted.empty())
                 parts.push_back({chat.submitted, {}, false});
             for (auto &f : chat.sentFiles)
-                parts.push_back({"", {"", f.name, "", false, 0, 0, f.size}, true});
+                parts.push_back({"", fileMedia(f), true});
             add(chat.submitted, std::move(parts), true);
         }
-        if (!chat.stream.empty() && (blocks.empty() || blocks.back().source != chat.stream))
-            add(chat.stream, {}, false);
+        if (!chat.live.empty()) {
+            for (auto &p : chat.live)
+                reply.push_back(p);
+            spoken.clear(); // Offer reading once the reply is complete.
+        } else if (!chat.stream.empty())
+            reply.push_back({chat.stream, {}, false});
+        flush();
     }
     const int total = totalHeight + (working() ? 46 : 0);
     chat.maxScroll = std::max(0, total - b.h);
@@ -328,23 +437,30 @@ void transcript(Box b) {
     for (auto &block : blocks) {
         if (y >= b.y + b.h)
             break;
-        if (y + block.height > b.y) {
-            if (block.user)
-                rect({b.x + 3, y + 3, b.w - 14, block.height - 13}, ice, 12, 21);
-            rect({b.x + 17, y + 16, 6, 6}, block.user ? accent : ice, 3);
-            text(block.user ? "YOU" : "OPENCLAW", b.x + 31, y + 19, 11, block.user ? accent : ice, true);
-            if (!block.user && !block.id.empty())
-                speechButton(block.id, b.x + 96, y + 19, b);
-            int top = y + 34;
+        const int tall = block.height + (block.id.empty() ? 0 : 24);
+        if (y + tall > b.y) {
+            int left = b.x + 17, top = y + 34, room = b.w - 52;
+            if (block.user) {
+                Box bubble{b.x + b.w - 16 - block.width, y + 4, block.width, block.height - 14};
+                rect(bubble, ice, 14, 34);
+                left = bubble.x + 16;
+                top = y + 15;
+                room = block.width - 32;
+            } else {
+                rect({b.x + 17, y + 16, 6, 6}, ice, 3);
+                text("OPENCLAW", b.x + 31, y + 19, 11, ice, true);
+            }
             for (auto &line : block.lines) {
                 if (top >= b.y + b.h)
                     break;
                 if (top + line.height > b.y)
-                    richLine(block, line, b.x + 17, top, b.w - 52, b);
+                    richLine(block, line, left, top, room, b);
                 top += line.height;
             }
+            if (!block.id.empty())
+                speechButton(block.id, left - 5, y + block.height - 2, b);
         }
-        y += block.height;
+        y += tall;
     }
     if (working() && y < b.y + b.h)
         workingLine(b.x + 15, y + 20);

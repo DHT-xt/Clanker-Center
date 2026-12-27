@@ -28,14 +28,16 @@ enum {
     ChatModel = 8000,
     ChatModelTool = 8100,
     ChatSpeak = 9000,
-    ChatHeaderMenu = 9900
+    ChatHeaderMenu = 9900,
+    ChatSteps = 10000
 };
-std::vector<string> hitKeys, hitLinks, hitMedia, hitFiles, hitDecisions, hitModels, hitTools, hitSpeech, menuGroups;
+std::vector<string> hitKeys, hitLinks, hitMedia, hitFiles, hitDecisions, hitModels, hitTools, hitSpeech, hitSteps, menuGroups;
 string menuKey; // Conversation whose group menu is open.
 string hoverLink;
 // Stable identity for a dynamic target. Updates can reorder rows between press and release.
 string target(int a) const {
     auto at = [](auto &list, int i) { return i < int(list.size()) ? list[i] : string{}; };
+    if (a >= ChatSteps) return at(hitSteps, a - ChatSteps);
     if (a >= ChatHeaderMenu) return menuSection;
     if (a >= ChatSpeak) return at(hitSpeech, a - ChatSpeak);
     if (a >= ChatModelTool) return at(hitTools, a - ChatModelTool);
@@ -261,7 +263,7 @@ void compose(Box b) {
     auto &draft = chat.draft();
     bool enabled = chat.editable();
     if (!draft.files.empty())
-        fileChips({b.x, b.y - 38, b.w, 32});
+        fileChips({b.x, b.y - chipHeight(), b.w, chipHeight() - 6});
     bool canAttach = enabled && chat.online && chat.write;
     micButton({b.x, b.y + 42, 36, 36});
     Box clip{b.x, b.y + 1, 36, 36};
@@ -351,7 +353,7 @@ void conversations(int x, int w) {
                std::any_of(chat.messages.begin(), chat.messages.end(), [](auto &m) { return !m.user; }));
     chatButton({end - 197, 108, 74, 34}, ChatMove, "Group", chat.online && chat.write);
     divider(px + 20, 161, pw - 40);
-    const int files = chat.draft().files.empty() ? 0 : 38, card = approvalHeight(pw - 36);
+    const int files = chipHeight(), card = approvalHeight(pw - 36);
     const int bottom = s.h - 173 - files - card;
     transcript({px + 7, 171, pw - 19, bottom - 171});
     if (card)
