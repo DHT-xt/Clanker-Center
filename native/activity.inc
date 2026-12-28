@@ -72,16 +72,18 @@ int cadence() const override { // Characters move in steps; only live content ne
         return 12;
     if (s.modal == Search)
         return 120; // The cursor blinks.
-    return ascii() && !(s.page == 1 && (modelsMoving || (pageShown() && SDL_GetTicks() - pageMoved < 700))) ? 66 : 32;
+    return ascii() && !(s.live && s.page == AnkiPage && SDL_GetTicks() - cardMoved < 400) && !(s.page == 1 && (modelsMoving || (pageShown() && SDL_GetTicks() - pageMoved < 700))) ? 66 : 32;
 }
 bool animated() const override {
     if (easing || s.modal == Search || (ascii() && !s.paused && !s.modal))
         return true;
-    if (!s.live || s.modal || s.page > 1)
+    if (s.live && s.page == AnkiPage && !s.modal && (study.state == Study::Opening || study.state == Study::Busy || (study.card && !cardTexture) || SDL_GetTicks() - cardMoved < 400))
+        return true;
+    if (!s.live || s.modal || (s.page > 1 && !chatOn()))
         return false;
     if (s.page == 1 && pageShown() && SDL_GetTicks() - pageMoved < 700)
         return true;
-    if (s.page == 1 && (modelsMoving || chat.dictation != Conversations::Quiet || !chat.speechId.empty()))
+    if (chatOn() && (modelsMoving || chat.dictation != Conversations::Quiet || !chat.speechId.empty()))
         return true;
     if (overlayOpen())
         return false;

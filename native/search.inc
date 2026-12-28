@@ -57,12 +57,12 @@ void lookUp() {
                 auto &row = chat.rows[i];
                 add({"chat", row.title, row.section.starts_with("category:") ? row.section.substr(9) : "", row.key});
             }
-    for (int p = 0; p < 7; ++p)
-        add({"page", nav[p], "", "", Page + p});
+    for (int p = 0; p < (s.live ? 8 : 7); ++p)
+        if (!s.live || p != 2) add({"page", nav[p], p == 7 ? "Learning" : "", "", Page + p}); // Learning itself is only a folder.
     if (s.live)
         for (auto &f : chat.details.files)
             add({"file", f.name, folderOf(f.path), f.id});
-    for (int p = s.live ? 2 : 1; p < 7 && !words.empty(); ++p)
+    for (int p = s.live ? 3 : 1; p < 7 && !words.empty(); ++p)
         for (int i = 0; i < int(items[p].size()); ++i)
             add({folded(nav[p]).substr(0, 8), items[p][i].title, items[p][i].sub, "", s.rowAction(p, i)});
     for (int i = 0; i < State::Looks; ++i)
@@ -221,10 +221,16 @@ void sunkenBar(Box b, float lit) {
     });
     flush(g);
 }
+// ASCII Void: a plain terminal window. Black, flat, square, one thin line around it.
+void flatTerminal(Box b, Color line) {
+    rect(b, 0x000000);
+    for (Box edge : {Box{b.x, b.y, b.w, 1}, Box{b.x, b.y + b.h - 1, b.w, 1}, Box{b.x, b.y, 1, b.h}, Box{b.x + b.w - 1, b.y, 1, b.h}})
+        rect(edge, line);
+}
 void terminalBox(Box b) {
     if (ascii()) {
-        softEdge(b, 16, 12, .18f, .95f, false);
-        softShape(b, 16, 0x151517, 0x0b0b0d, 1);
+        flatTerminal(b, 0x6e6e74);
+        rect({b.x, b.y + 29, b.w, 1}, 0x3a3a3e);
         return;
     }
     const int radius = jupiter() ? 16 : 9;
@@ -236,10 +242,17 @@ void searchPrompt() {
     const Box b = searchBar();
     const bool over = hit(b, Search);
     const float lit = warmth(b, over);
-    sunkenBar(b, lit);
+    if (ascii()) flatTerminal(b, blend(0x4a4a4f, 0xb4b4ba, lit));
+    else sunkenBar(b, lit);
     const int cy = b.y + b.h / 2, x = promptText(chevron(b.x + 17, cy, 13, blend(fg, ice, .25f * lit)), cy, 13);
     const int hint = b.w >= 330 ? 62 : 0;
-    text(fit("search", b.x + b.w - 20 - hint - x, 13, 3), x, cy, 13, dim, 3);
+    int from = x;
+    if (ascii()) { // The resting block cursor of a terminal that waits for you
+        const int cell = std::ceil(glyph('0', 13, 3).advance);
+        rect({x, cy - 8, cell, 16}, fg, 0, over || s.paused || tick() / 530 % 2 == 0 ? 235 : 0);
+        from += cell + 7;
+    }
+    text(fit("search", b.x + b.w - 20 - hint - from, 13, 3), from, cy, 13, dim, 3);
     if (hint) text("ctrl+k", b.x + b.w - 14, cy, 12, dim, 3, 1);
 }
 void terminal() {
@@ -254,7 +267,7 @@ void terminal() {
     searchTop = std::clamp(searchTop, std::max(0, searchAt - searchLines + 1), std::max(0, searchAt));
     searchTop = std::min(searchTop, std::max(0, int(found.size()) - searchLines));
     const int n = std::clamp(int(found.size()), 1, searchLines);
-    rect({0, 0, s.w, s.h}, 0x010614, 0, 120);
+    rect({0, 0, s.w, s.h}, ascii() ? 0x000000 : 0x010614, 0, ascii() ? 170 : 120);
     hit({0, 0, s.w, s.h}, Close);
     const Box bar = searchBar();
     const int w = std::min(std::max(bar.w, 640), s.w - 40), mid = std::clamp(bar.x + bar.w / 2, w / 2 + 20, s.w - w / 2 - 20);
@@ -265,9 +278,9 @@ void terminal() {
     text("clanker - search", b.x + b.w / 2, b.y + 15, 12, dim, 3, 2);
     text("[x]", b.x + b.w - 14, b.y + 15, 12, dim, 3, 1);
     hit({b.x + b.w - 44, b.y, 44, 30}, Close);
-    sunkenBar({b.x + 10, b.y + 30, b.w - 20, 42}, 0);
+    if (!ascii()) sunkenBar({b.x + 10, b.y + 30, b.w - 20, 42}, 0);
     // Prompt, with a block cursor that rests solid while typing.
-    const int cy = b.y + 51, start = promptText(chevron(b.x + 26, cy, 15, fg), cy, 15), room = b.x + b.w - 26 - start;
+    const int cy = b.y + 51, start = promptText(chevron(b.x + (ascii() ? 18 : 26), cy, 15, fg), cy, 15), room = b.x + b.w - 26 - start;
     const string before = s.query.substr(0, searchCaret), after = s.query.substr(searchCaret);
     const float cell = glyph('0', 15, 3).advance;
     const int offset = std::max(0, measure(before, 15, 3) + int(cell) + 2 - room);
@@ -294,7 +307,7 @@ void terminal() {
         const bool here = i == searchAt;
         const Box row{b.x + 8, y, b.w - 16, 28};
         hit(row, SearchPick + i);
-        if (here) rect(row, ice, ascii() || jupiter() ? 5 : 0); // Inverse video, as terminals do
+        if (here) rect(row, ice, jupiter() ? 5 : 0); // Inverse video, as terminals do
         const Color main = here ? 0x06070f : fg, soft = here ? 0x33344a : dim;
         const int left = b.x + 18;
         text(here ? ">" : " ", left, y + 14, 13, main, 3);

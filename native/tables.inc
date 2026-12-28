@@ -100,12 +100,16 @@ void drawRow(const Block &block, const RichLine &line, int x, int y, Box clip) {
     rect({x, y + line.height - 1, width, 1}, ice, 0, line.head ? 120 : 45);
     for (size_t k = 0; k < line.cells.size(); ++k) {
         int top = y + 5;
+        here.cell = int(k);
+        here.part = 0;
         for (auto &part : line.cells[k]) {
             richLine(block, part, x + 10, top, line.columns[k], clip);
             top += part.height;
+            ++here.part;
         }
         x += line.columns[k] + 20;
     }
+    here.cell = here.part = 0;
 }
 void layoutMedia(Block &block, const Conversations::Media &m, int width) {
     RichLine line;

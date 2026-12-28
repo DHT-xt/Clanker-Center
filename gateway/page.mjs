@@ -227,6 +227,13 @@ export function pageHost(dir, out) {
         if (job === id) out({type: 'page-error', job: id, reason: browser?.gone === false ? 'failed' : 'missing', detail: process.env.CLANKER_DEBUG && e.message});
       }
     },
+    async again() { // The same address with new content, without starting another browser.
+      const page = now;
+      if (!page?.session) return false;
+      await browser.send('Page.navigate', {url: base + encodeURIComponent(page.name)}, page.session);
+      settle(page);
+      return true;
+    },
     ack() {
       now?.acks.shift()?.();
     },

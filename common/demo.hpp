@@ -19,8 +19,8 @@ struct Entry {
     string title, sub;
 };
 inline const string nav[] = {"Overview", "Conversations", "Learning",  "Tasks",
-                             "Projects", "Library",       "Playground"};
-inline const string icons[] = {"home", "chat", "study", "tasks", "project", "book", "cube"};
+                             "Projects", "Library",       "Playground", "Anki"};
+inline const string icons[] = {"home", "chat", "study", "tasks", "project", "book", "cube", "cards"};
 inline const std::vector<Entry> items[] = {
     {},
     {{"Vulkan fluid simulation", "12 min ago"},
@@ -56,6 +56,8 @@ struct State {
     std::array<bool, 3> checked{};
     string query;
     bool live = false;
+    int reviews = 4;  // Below zero: not known yet
+    string folder;    // Where a live window keeps its preferences; checks leave it empty
     static constexpr int Pso = 0, Jupiter = 1, Ascii = 2, Looks = 3;
     static constexpr const char *lookName[] = {"PSO J318.5", "Jupiter", "ASCII Void"};
     static constexpr const char *lookNote[] = {"Art Deco, faceted", "Aurora, soft glass", "Black soft UI, live ASCII"};
@@ -74,7 +76,7 @@ struct State {
     int todo() const { return 3 - std::count(checked.begin(), checked.end(), true); }
     string summary() const {
         int n = todo();
-        return "You have 4 reviews and " +
+        return "You have " + (reviews < 0 ? "" : to_string(reviews) + (reviews == 1 ? " review" : " reviews") + " and ") +
                (n == 0 ? string("no tasks") : to_string(n) + (n == 1 ? " task" : " tasks")) + " due today.";
     }
     int rowAction(int p, int i) const { return Detail + p * 10 + i; }
@@ -107,7 +109,7 @@ struct State {
             revealed = false;
             if (++question == 4)
                 modal = 0;
-        } else if (a >= Page && a < Page + 7) {
+        } else if (a >= Page && a < Page + 8) {
             page = a - Page;
             modal = 0;
         } else if (a >= Detail) {
@@ -186,6 +188,7 @@ struct UI {
     UI(SDL_Renderer *r, State &s) : r(r), s(s) {}
     virtual bool wantsText() const { return false; }
     virtual bool poll() { return false; }
+    virtual bool ownsKeys() const { return false; } // Plain keys belong to the page, not to navigation.
     virtual bool dismiss() { return false; }
     virtual bool searchInput(SDL_Event &) { return false; } // Lets a view run its own search field.
     virtual bool animated() const { return false; }

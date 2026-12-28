@@ -72,8 +72,8 @@ Glyph &glyph(Uint32 ch, int size, int font, int phase = 0) {
     auto f = face[font == 4 ? 0 : font];
     if (ch > 127 && !FT_Get_Char_Index(f, ch))
         // Pictographs prefer the colour font, everything else the symbol fonts.
-        for (int i = 0; i < 3; ++i)
-            if (auto other = fallback[ch >= 0x1f000 ? 2 - i : i]; other && FT_Get_Char_Index(other, ch)) {
+        for (int i = 0; i < 4; ++i)
+            if (auto other = fallback[i == 3 || ch < 0x1f000 ? i : 2 - i]; other && FT_Get_Char_Index(other, ch)) {
                 f = other;
                 break;
             }

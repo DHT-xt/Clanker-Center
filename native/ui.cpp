@@ -31,7 +31,7 @@ static std::unique_ptr<ModelGpu> modelDevice;
 void releaseModelDevice() { modelDevice.reset(); }
 class Native : public UI {
     FT_Library ft{};
-    FT_Face face[4]{}, fallback[3]{}; // Regular, bold, display, mono; symbols and emoji
+    FT_Face face[4]{}, fallback[4]{}; // Regular, bold, display, mono; symbols, emoji, Japanese and Chinese
     Color dim{}, ice{}, accent{};
     string art;
     Color ink = 0x16152e, base = 0x1c1c34; // Lettering on primary buttons; the panel behind quiet text
@@ -99,7 +99,8 @@ class Native : public UI {
 #include "ascii.inc"
 #include "motion.inc"
     bool themeMenu = false;
-    int lookPage = 0;
+    int lookPage = 0, lastPage = 0;
+    using Json_t = nlohmann::json;
     void themeButton(Box b) {
         bool hot = hit(b, SwitchTheme);
         surface(b, 20, themeMenu ? Glass::Selected : Glass::Clear, hot, pressed == SwitchTheme);
@@ -232,31 +233,8 @@ class Native : public UI {
             image("eclipse/clanker", 31, 32, 41, 41);
             text("Clanker", 77, 52, 18, fg, true);
             text("Center", 152, 52, 18, accent);
-            text("WORKSPACE", 39, 92, 10, ice, true);
-            text("CREATE", 39, 304, 10, ice, true);
         }
-        for (int i = 0; i < 7; i++) {
-            int y = 105 + i * 42 + (i >= 4 ? 44 : 0);
-            bool sel = i == s.page;
-            Box b{s.compact ? 22 : 28, y, s.compact ? 44 : w - 30, 40};
-            bool over = hit(b, Page + i);
-            sel ? surface(b, 20, Glass::Selected, over, pressed == Page + i) : glow(b, 20, over, pressed == Page + i);
-            icon(icons[i], s.compact ? 34 : 41, y + 10, 20, sel ? fg : dim);
-            if (s.compact && i == 1 && s.live && unreadChats()) unreadBall(56, y + 11, 6);
-            if (!s.compact) {
-                text(nav[i], 72, y + 20, 14, sel ? 0xffffff : 0xe2e0f2, sel);
-                if (const int fresh = i == 1 && s.live ? unreadChats() : 0)
-                    unreadBall(chat.approvals.empty() ? w - 28 : w - 52, y + 20, 10, fresh);
-                if (i == 1 && s.live && !chat.approvals.empty()) {
-                    rect({w - 40, y + 9, 24, 22}, accent, 11);
-                    text(to_string(chat.approvals.size()), w - 28, y + 20, 12, 0x16152e, true, 2);
-                }
-                if (i == 2 || i == 3) {
-                    rect({w - 40, y + 9, 24, 22}, ice, 11, 36);
-                    text(i == 2 ? "4" : to_string(s.todo()), w - 28, y + 20, 12, ice, true, 2);
-                }
-            }
-        }
+        sidebarPages();
         if (!s.compact) {
             int y = s.h - 253;
             for (int side : {-1, 1}) {
@@ -427,6 +405,7 @@ class Native : public UI {
     }
 
 #include "chat_view.inc"
+#include "nav.inc"
 
   public:
     Native(SDL_Renderer *r, State &s) : UI(r, s) {
@@ -446,12 +425,18 @@ class Native : public UI {
         for (int i = 0; i < 3; i++)
             if (FT_New_Face(ft, (string("/usr/share/fonts/noto/") + extra[i]).c_str(), 0, &fallback[i]))
                 fallback[i] = nullptr;
+        for (const char *path : {"/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc", "/usr/share/fonts/TTF/NotoSansJP-Regular.ttf", "/usr/share/fonts/adobe-source-han-sans/SourceHanSans.ttc", "/usr/share/fonts/TTF/odosung.ttc"})
+            if (!fallback[3] && FT_New_Face(ft, path, 0, &fallback[3]))
+                fallback[3] = nullptr;
         SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND);
     }
     ~Native() {
         releaseBackdrop();
         SDL_SetCursor(SDL_GetDefaultCursor());
         SDL_DestroyCursor(pointer);
+        SDL_DestroyCursor(beam);
+        dropCard();
+        hushCard();
         releaseSized();
         releaseSheets();
         releasePictures();
@@ -505,7 +490,16 @@ class Native : public UI {
         hitModal = s.modal;
         if (s.modal || lookPage != s.page) themeMenu = false;
         lookPage = s.page;
-        if (s.modal || (s.page != 1 && !themeMenu)) closeOverlays();
+        if (s.modal || (!chatOn() && !themeMenu)) closeOverlays();
+        fragments.clear();
+        if (s.live) loadPrefs();
+        if (s.live && s.page == 2) { // Learning is a folder here, not a page.
+            learningOpen = true;
+            s.page = lastPage;
+        }
+        lastPage = s.page;
+        hitPage = s.page;
+        s.reviews = s.live ? study.due : 4;
         drawingBackdrop = s.modal || overlayOpen();
         viewBoxes.clear();
         auto *previous = SDL_GetRenderTarget(r);
@@ -514,6 +508,8 @@ class Native : public UI {
         int x = s.side() + 28, w = s.w - x - 28;
         if (s.live && s.page == 1)
             conversations(x, w);
+        else if (s.live && s.page == AnkiPage)
+            studyPage(x, w);
         else if (s.page)
             list(s.page, {x, 90, w, 70 + 74 * (int)items[s.page].size()}, true);
         else
@@ -538,12 +534,14 @@ class Native : public UI {
         }
         if (s.modal)
             dialog();
-        auto cur = hand ? pointer : SDL_GetDefaultCursor();
+        navGhost();
+        auto cur = hand ? pointer : overText ? beam : SDL_GetDefaultCursor();
+        overText = false;
         if (SDL_GetCursor() != cur)
             SDL_SetCursor(cur);
     }
     void event(SDL_Event &e) override {
-        if (panelInput(e) || modelInput(e) || chatInput(e)) return;
+        if (navInput(e) || studyInput(e) || selectionInput(e) || panelInput(e) || modelInput(e) || chatInput(e)) return;
         if (e.type == SDL_EVENT_WINDOW_MOUSE_LEAVE) {
             mx = my = -1;
             pressed = 0;

@@ -5,7 +5,7 @@ int unreadChats(const string &section = {}) const {
     return std::count_if(chat.rows.begin(), chat.rows.end(), [&](auto &row) { return chat.unread(row) && (section.empty() || row.section == section); });
 }
 void acknowledge() { // A reply counts as read only while its chat is really on the screen.
-    if (s.page == 1 && !s.modal && transcriptBox.w > 0 && watching()) chat.acknowledge();
+    if (chatOn() && transcriptBox.w > 0 && watching()) chat.acknowledge();
 }
 static SDL_FColor red(float k) { // 0 dark, 1 bright
     return {.36f + .64f * k, .02f + .30f * k * k, .06f + .30f * k * k, 1};

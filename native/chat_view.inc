@@ -36,9 +36,25 @@ enum {
     DocBackendX11,
     DocBackendWayland,
     ChatModelSettings,
+    ChatSelectionCopy,
+    NavLearning,
+    StudyFlip,
+    StudyAgain, // Then hard, good and easy
+    StudyUndo = StudyAgain + 4,
+    StudyReplay,
+    StudyDecks,
+    StudyRetry,
+    StudyLight,
+    StudySide,
+    StudyExplain,
+    StudyExamples,
+    StudyTrick,
+    StudyPractice,
     ChatModelsTab = 570,
     ChatModelRetry = 573,
     ChatModelChoice = 600,
+    StudyFold = 640,
+    StudyDeck = 670,
     ChatSection = 700,
     ChatRow = 1000,
     ChatLink = 2000,
@@ -73,6 +89,7 @@ string target(int a) const {
     if (a >= SearchPick) return a - SearchPick < int(found.size()) ? found[a - SearchPick].key() : string{};
     if (a == SearchFrame) return {};
     if (a >= ChatModelChoice && a < ChatModelChoice + 40) return at(modelPickerHits, a - ChatModelChoice);
+    if (a >= StudyFold && a < ChatSection) return at(hitDecks, a < StudyDeck ? a - StudyFold : a - StudyDeck);
     if (a >= FileSave) return at(hitSave, a - FileSave);
     if (a >= FilePreview) return at(hitPreview, a - FilePreview);
     if (a >= PanelStep) return at(hitActivity, a - PanelStep);
@@ -312,6 +329,8 @@ void recent(Box b) {
 #include "panel.inc"
 #include "search.inc"
 #include "chat_settings.inc"
+#include "anki.inc"
+static int editorWidth(int w) { return w < 430 ? w - 98 : w - 148; }
 // How much taller than three lines the message box is. It grows with the text, then scrolls.
 int growEditor(int width, int room) {
     auto &draft = chat.draft();
@@ -363,7 +382,8 @@ void compose(Box b, int grown) {
     micButton({b.x, base + 42, 36, 36});
     Box clip{b.x, base + 1, 36, 36};
     addButton(clip, ChatAttach, canAttach, clip, false);
-    editorBox = {b.x + 46, b.y, b.w - 148, 80 + grown};
+    const bool slim = b.w < 430; // The study assistant is narrow: icons instead of words.
+    editorBox = {b.x + 46, b.y, editorWidth(b.w), 80 + grown};
     bool over = enabled && hit(editorBox, ChatEdit);
     surface(editorBox, 17, Glass::Well, over || chat.focused);
     int left = editorBox.x + 15, top = b.y + 19;
@@ -395,10 +415,10 @@ void compose(Box b, int grown) {
         rect(editorThumb, ice, 2, hot ? 230 : 125);
     }
     bool stop = chat.canStop && chat.active;
-    chatButton({b.x + b.w - 92, base + 20, 92, 40}, stop ? ChatStop : ChatSend, stop ? "Stop" : "Send",
-               stop ? chat.online
-                    : chat.sendable() && (!draft.files.empty() || draft.text.find_first_not_of(" \t\r\n") != string::npos),
-               true);
+    const bool may = stop ? chat.online : chat.sendable() && (!draft.files.empty() || draft.text.find_first_not_of(" \t\r\n") != string::npos);
+    const Box go = slim ? Box{b.x + b.w - 42, base + 20, 42, 40} : Box{b.x + b.w - 92, base + 20, 92, 40};
+    chatButton(go, stop ? ChatStop : ChatSend, slim ? "" : stop ? "Stop" : "Send", may, true);
+    if (slim) icon(stop ? "stop" : "arrow", go.x + 12, go.y + 11, 18, may ? ink : dim);
     string status = chat.dictation != Conversations::Quiet ? voiceStatus()
                     : !chat.notice.empty()           ? chat.notice
                     : !chat.online                 ? "Offline · draft kept in this window"
@@ -408,7 +428,7 @@ void compose(Box b, int grown) {
                     : !chat.write || (chat.disabled && !chat.waiting()) ? "Read only"
                                                    : "";
     // One quiet line of words: the model first, so it never moves, then the hints or the current status.
-    const int cy = base + 100, right = b.x + b.w - autoReadToggle(b.x + b.w, cy) - 14;
+    const int cy = base + 100, right = b.x + b.w - (slim ? 0 : autoReadToggle(b.x + b.w, cy) + 14);
     left = modelWord(left, cy, std::min(240, (right - left) / 2));
     // Labels can hide a link's destination, so show the real address before it is opened.
     const bool link = !hoverLink.empty();
@@ -496,7 +516,7 @@ void conversations(int x, int w) {
     text(fit(row->agent + "  /  " + (chat.model.empty() ? row->model : chat.model), hx - px - 36, 12), px + 22, 139, 12, ice);
     divider(px + 20, 161, pw - 40);
     const int files = chipHeight(), card = approvalHeight(pw - 36);
-    const int grown = growEditor(pw - 36 - 148, s.h - 173 - files - card - 171 - 150);
+    const int grown = growEditor(editorWidth(pw - 36), s.h - 173 - files - card - 171 - 150);
     const int bottom = s.h - 173 - files - card - grown;
     transcript({px + 7, 171, pw - 19, bottom - 171});
     if (card)
@@ -549,7 +569,7 @@ void editDraft(string value) {
     d.caret += value.size();
 }
 bool chatInput(SDL_Event &e) {
-    if (!s.live || s.modal || s.page != 1)
+    if (!chatOn())
         return false;
     if (chatSettingsInput(e)) return true;
     if (overlayOpen() && (e.type == SDL_EVENT_MOUSE_WHEEL || e.type == SDL_EVENT_KEY_DOWN ||
@@ -667,7 +687,7 @@ bool chatInput(SDL_Event &e) {
     return true;
 }
 void activate(int a) {
-    if (a >= ChatSection && target(a) != pressedKey)
+    if (a >= StudyFold && target(a) != pressedKey)
         return;
     if (a == SearchFrame)
         return;
@@ -685,7 +705,7 @@ void activate(int a) {
         closeOverlays();
         return s.act(a);
     }
-    if (chatSettingsAction(a) || panelAction(a) || extraAction(a))
+    if (studyAction(a) || chatSettingsAction(a) || panelAction(a) || extraAction(a))
         return;
     if (a >= ChatLink) {
         if (!openLink(pressedKey))
@@ -726,19 +746,21 @@ void activate(int a) {
         s.act(a);
 }
 bool wantsText() const override {
-    return s.live && s.page == 1 && !s.modal && (chatModelMenu ? modelTab == 0 : !overlayOpen() && (pageFocus || (chat.focused && chat.editable())));
+    return chatOn() && (chatModelMenu ? modelTab == 0 : !overlayOpen() && (pageFocus || (chat.focused && chat.editable())));
 }
 bool poll() override {
     if (!s.live)
         return false;
     bool change = chat.pump();
+    pollStudy();
+    change |= pollCard();
     acknowledge();
     change |= pollFiles();
     change |= pollPanel();
     return pollVoice() || change;
 }
 bool dismiss() override {
-    if (s.live && s.page == 1 && !overlayOpen() && chat.dictation != Conversations::Quiet) {
+    if (chatOn() && !overlayOpen() && chat.dictation != Conversations::Quiet) {
         cancelDictation();
         return true;
     }

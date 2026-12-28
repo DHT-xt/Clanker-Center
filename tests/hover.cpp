@@ -226,17 +226,17 @@ int main() {
     paint(0);
     const Box first = box(Native::SearchPick);
     press(first.x + 200, first.y + 14);
-    assert(!s.modal && s.page == 2);
+    assert(!s.modal && s.page == Native::AnkiPage);
     paint(0);
     // A style can be chosen by typing it. Escape and a click outside close without choosing.
     s.act(Search), type("void"), key(SDLK_RETURN);
-    assert(!s.modal && s.theme == State::Ascii && s.page == 2);
+    assert(!s.modal && s.theme == State::Ascii && s.page == Native::AnkiPage);
     save("search-closed-void");
     s.act(Search), type("clan");
     save("search-void");
     assert(!key(SDLK_ESCAPE));
     press(700, 800);
-    assert(!s.modal && s.page == 2);
+    assert(!s.modal && s.page == Native::AnkiPage);
     // A conversation opens in the chat. An inert child keeps the request here.
     const char *idle[] = {"sleep", "20", nullptr};
     chat.child = SDL_CreateProcess(idle, true);

@@ -10,6 +10,7 @@ import {fileURLToPath, pathToFileURL} from 'node:url';
 import {execFile, execFileSync} from 'node:child_process';
 import {promisify} from 'node:util';
 import {appHost, previewBackend, programKind} from './app.mjs';
+import {ankiHost} from './anki.mjs';
 import {pageHost} from './page.mjs';
 import {makeModelPatch, modelControls} from './chat-models.mjs';
 
@@ -394,7 +395,7 @@ export function bridge(client, emit, files = {}) {
       const text = JSON.stringify(m);
       if (lastOut.get(m.type) === text) return;
       lastOut.set(m.type, text);
-    } else if (!/^(page-|media|model|doc|saved|speech)/.test(m.type))
+    } else if (!/^(page-|anki-|media|model|doc|saved|speech)/.test(m.type))
       lastOut.clear();
     emit(m);
   }
@@ -1018,6 +1019,10 @@ export function bridge(client, emit, files = {}) {
   }
   async function command(m) {
     const key = string(m.key), op = m.op;
+    if (op.startsWith('anki-')) {
+      await files.anki?.(out).command(m).catch(() => {});
+      return;
+    }
     if (op.startsWith('page-')) {
       const live = doc?.live;
       if (!live) return;
@@ -1160,7 +1165,8 @@ export function bridge(client, emit, files = {}) {
           key,
           agentId: 'main',
           idempotencyKey: randomUUID(),
-          ...string(m.category) ? {category: m.category} : {}
+          ...string(m.category) ? {category: m.category} : {},
+          ...string(m.title) ? {displayName: m.title} : {}
         });
         const actual = created.key ?? created.sessionKey ?? key;
         await list();
@@ -1336,10 +1342,11 @@ export async function main(connect = localClient) {
   const lines = createInterface({input: process.stdin, crlfDelay: Infinity});
   let client;
   const dir = mkdtempSync(join(process.env.XDG_RUNTIME_DIR || tmpdir(), 'clanker-center-'));
-  let web, desk;
+  let web, desk, study;
   process.on('exit', () => {
     web?.close();
     desk?.close();
+    study?.close();
     rmSync(dir, {recursive: true, force: true, maxRetries: 12, retryDelay: 40});
   });
   for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, () => process.exit(0));
@@ -1347,6 +1354,7 @@ export async function main(connect = localClient) {
     dir,
     page: out => web = pageHost(dir, out),
     app: out => desk = appHost(dir, out),
+    anki: out => study ??= ankiHost(dir, out),
     async convert(from, to) {
       const script = join(dirname(fileURLToPath(import.meta.url)), 'to_glb.py');
       await run('blender', ['-b', '--factory-startup', '--disable-autoexec', '--python-exit-code', '3', '--python', script, '--', from, to],

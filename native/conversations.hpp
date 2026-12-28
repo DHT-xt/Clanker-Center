@@ -2,6 +2,7 @@
 #include <SDL3/SDL.h>
 #include <algorithm>
 #include <cstring>
+#include <functional>
 #include <map>
 #include <nlohmann/json.hpp>
 #include <set>
@@ -484,11 +485,12 @@ struct Conversations {
         revision++;
         request({{"op", "select"}, {"key", key}});
     }
-    void newChat(const Str &category = {}) {
+    std::function<void(const Json &)> study; // Everything about Anki goes to its page.
+    void newChat(const Str &category = {}, const Str &title = {}) {
         if (online && write && pending.empty() && !creating) {
             creating = true;
             notice.clear();
-            request({{"op", "new"}, {"category", category}});
+            request({{"op", "new"}, {"category", category}, {"title", title}});
         }
     }
     void older() {
@@ -519,6 +521,10 @@ struct Conversations {
     }
     void receive(const Json &e) {
         auto type = e.value("type", Str{}), k = e.value("key", Str{});
+        if (type.starts_with("anki-")) {
+            if (study) study(e);
+            return;
+        }
         if (type.starts_with("chat-model-")) {
             if (k != key) return;
             if (type == "chat-model-options" && e.value("sessionId", Str{}) == sessionId) {

@@ -11,7 +11,7 @@ struct RichLine {
     string marker;
     std::vector<std::vector<RichLine>> cells{}; // Table row: wrapped lines per column.
     std::vector<int> columns{};
-    bool head = false;
+    bool head = false, wrapped = false; // Continues the line above
     int media = -1, w = 0, h = 0;
     Conversations::Step step{};
 };
@@ -26,6 +26,7 @@ struct Block {
 };
 std::set<string> openSteps;
 std::vector<Block> blocks;
+#include "selection.inc"
 int laidOut = -1, layoutWidth = 0, totalHeight = 0;
 std::function<bool(const string &)> openLink = [](const string &url) { return SDL_OpenURL(url.c_str()); };
 
@@ -150,6 +151,7 @@ void flow(Block &block, RichLine line, int width) {
         for (auto v : line.spans)
             if (v.end > from && v.start < to)
                 part.spans.push_back({std::max(v.start, from) - from, std::min(v.end, to) - from, v.font, v.link});
+        part.wrapped = !first;
         if (!first)
             part.marker.clear();
         first = false;
@@ -337,6 +339,7 @@ void richLine(const Block &block, const RichLine &line, int x, int y, int width,
         rect({x, y, 3, line.height}, ice, 0, 120);
     if (!line.marker.empty())
         text(line.marker, left - (line.marker == "•" ? 14 : 8 + measure(line.marker, 15)), cy, 15, ice);
+    if (selectable) markSelection(line, left, y);
     for (auto &span : line.spans) {
         string part = line.body.substr(span.start, span.end - span.start);
         int w = measure(part, line.size, span.font);
@@ -430,7 +433,9 @@ void transcript(Box b) {
         } else if (!chat.stream.empty())
             reply.push_back({chat.stream, {}, false});
         flush();
+        keepSelection();
     }
+    fragments.clear();
     const int total = totalHeight + (working() ? 46 : 0);
     chat.maxScroll = std::max(0, total - b.h);
     chat.scroll = std::clamp(chat.scroll, 0, chat.maxScroll);
@@ -453,13 +458,17 @@ void transcript(Box b) {
                 rect({b.x + 17, y + 16, 6, 6}, ice, 3);
                 text("OPENCLAW", b.x + 31, y + 19, 11, ice, true);
             }
+            here = {int(&block - blocks.data()), 0, 0, 0, 0};
+            selectable = true;
             for (auto &line : block.lines) {
                 if (top >= b.y + b.h)
                     break;
                 if (top + line.height > b.y)
                     richLine(block, line, left, top, room, b);
                 top += line.height;
+                ++here.line;
             }
+            selectable = false;
             if (!block.id.empty())
                 speechButton(block.id, left - 5, y + block.height - 2, b);
         }
@@ -473,4 +482,5 @@ void transcript(Box b) {
         rect({b.x + b.w - 4, b.y + int((b.h - thumb) * (1. - double(chat.scroll) / chat.maxScroll)), 3, thumb},
              ice, 1, 100);
     }
+    selectionOverlay(b);
 }

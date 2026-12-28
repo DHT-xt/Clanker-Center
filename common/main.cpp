@@ -45,7 +45,9 @@ int main(int argc, char **argv) try {
     string memory;
     if (s.live)
         if (char *folder = SDL_GetPrefPath("Clanker", "Center")) {
-            memory = string(folder) + "style.txt";
+            s.folder = folder;
+            s.reviews = -1;
+            memory = s.folder + "style.txt";
             SDL_free(folder);
             s.theme = readLook(memory);
         }
@@ -123,7 +125,7 @@ int main(int argc, char **argv) try {
                 s.act(s.ctaAction());
                 return;
             }
-            if (!s.modal && !ui->wantsText() && k >= SDLK_1 && k <= SDLK_7) {
+            if (!s.modal && !ui->wantsText() && !ui->ownsKeys() && k >= SDLK_1 && k <= SDLK_7) {
                 s.act(Page + k - SDLK_1);
                 return;
             }
