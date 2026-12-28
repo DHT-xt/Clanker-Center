@@ -12,6 +12,7 @@ import {promisify} from 'node:util';
 import {appHost, previewBackend, programKind} from './app.mjs';
 import {ankiHost} from './anki.mjs';
 import {pageHost} from './page.mjs';
+import {rosterHost} from './roster.mjs';
 import {usageHost} from './usage.mjs';
 import {makeModelPatch, modelControls} from './chat-models.mjs';
 
@@ -42,7 +43,7 @@ export async function localClient(callbacks) {
   if (cfg.gateway?.tls?.enabled || cfg.gateway?.mode === 'remote') throw Error('local');
   const auth = resolveGatewayAuth({authConfig: cfg.gateway?.auth, env: process.env});
   const host = `127.0.0.1:${resolveGatewayPort(cfg)}`;
-  const client = new GatewayClient({
+  const options = {
     url: `ws://${host}`,
     origin: `http://${host}`,
     token: auth.token,
@@ -54,10 +55,29 @@ export async function localClient(callbacks) {
     sharedStateMode: 'read-only',
     scopes: ['operator.read', 'operator.write', 'operator.approvals', 'operator.questions', 'operator.talk'],
     caps: ['session-scoped-events', 'approvals', 'tool-events', 'model-selection-policy', 'question-form-message'],
-    requestTimeoutMs: 25000,
-    ...callbacks
-  });
+    requestTimeoutMs: 25000
+  };
+  const client = new GatewayClient({...options, ...callbacks});
   client.origin = `http://${host}`;
+  // Portraits of people sit behind the Gateway's own sign-in. Only this computer's Gateway ever receives it.
+  client.picture = async path => {
+    const target = new URL(path, client.origin), secret = auth.token ?? auth.password;
+    if (target.origin !== client.origin) throw Error('origin');
+    const r = await fetch(target, {redirect: 'error', headers: secret ? {authorization: 'Bearer ' + secret} : {}, signal: AbortSignal.timeout(15000)});
+    if (!r.ok) throw Error('picture');
+    return Buffer.from(await r.arrayBuffer());
+  };
+  // One administrator call on a connection of its own, which ends with it.
+  client.admin = (method, params) => new Promise((ok, no) => {
+    const end = (f, v) => (clearTimeout(timer), once.stop(), f(v));
+    const timer = setTimeout(() => end(no, Error('OpenClaw did not answer.')), 60000);
+    const once = new GatewayClient({
+      ...options, scopes: ['operator.admin', 'operator.read', 'operator.write'], onEvent() {}, onClose() {},
+      onConnectError: e => end(no, e), onReconnectPaused: () => end(no, Error('OpenClaw refused administrator access.')),
+      onHelloOk: () => once.request(method, params, {timeoutMs: 45000}).then(v => end(ok, v), e => end(no, e))
+    });
+    once.start();
+  });
   return client;
 }
 const MiB = 1048576;
@@ -360,7 +380,7 @@ function model(s) {
   return string(s?.modelDisplayName) || string(s?.activeModel) || string(s?.model);
 }
 function webSession(s) {
-  return s.kind === 'direct' && !s.isBackground && !s.isDock && !s.archived &&
+  return s.kind === 'direct' && !s.isBackground && !s.isDock &&
       /^agent:[^:]+:(dashboard:|webchat:|clanker:|main$)/.test(s.key);
 }
 const labels = {pinned: 'Pinned', ungrouped: 'Other', groups: 'Group chats', work: 'Work'};
@@ -683,18 +703,24 @@ export function bridge(client, emit, files = {}) {
   const ownRuns = new Map();
   const error = (op, key, code) => out({type: 'error', op, key, code});
   const call = (method, params, timeoutMs) => client.request(method, params, timeoutMs ? {timeoutMs} : undefined);
-  const usage = usageHost(call, out, () => files.downloads());
+  let archive = false; // Whether the list also carries archived conversations
+  const cast = rosterHost({call, out, dir: files.dir ?? '', picture: p => client.picture(p), admin: (m, p) => client.admin(m, p), origin: () => client.origin?.() ?? ''});
+  const usage = usageHost(call, out, () => files.downloads(), cast.names);
   async function list(subscribe = false) {
     const rev = ++version;
-    const [data, saved] = await Promise.all([
+    const [data, saved, old] = await Promise.all([
       call(subscribe ? 'sessions.subscribe' : 'sessions.list', {limit: 200, includeDerivedTitles: true}),
-      call('sessions.groups.list', {}).catch(() => null)
+      call('sessions.groups.list', {}).catch(() => null),
+      archive ? call('sessions.list', {limit: 200, includeDerivedTitles: true, archived: true}).catch(() => null) : null,
+      cast.people().catch(() => {})
     ]);
     if (rev !== version || !online) return;
     if (saved) groups = saved;
+    const known = new Set(), all = [...(data.list ?? data).sessions, ...old?.sessions ?? []].filter(s => webSession(s) && !known.has(s.key) && known.add(s.key));
     const rows =
-        (data.list ?? data).sessions.filter(webSession).map(s => ({
+        all.map(s => ({
                                                               key: s.key,
+                                                              id: string(s.sessionId),
                                                               title: (string(s.displayName) ||
                                                                       string(s.derivedTitle) ||
                                                                       string(s.label) || 'New conversation')
@@ -707,12 +733,20 @@ export function bridge(client, emit, files = {}) {
                                                               updated: s.updatedAt ?? 0,
                                                               started: s.hasActiveRun ? s.startedAt ?? 0 : 0,
                                                               section: sectionOf(s),
+                                                              state: s.archived ? 'archived' : s.snoozedUntil > Date.now() ? 'snoozed' : 'active',
+                                                              wake: s.snoozedUntil ?? 0,
+                                                              icon: string(s.icon).startsWith('<') || string(s.icon).startsWith('data:') ? '' : string(s.icon),
+                                                              color: string(s.color),
+                                                              child: !!s.parentSessionKey,
+                                                              owner: s.owner?.actor ? `${s.owner.actor.type}:${s.owner.actor.identity?.id ?? s.owner.actor.id}` : '',
+                                                              send: string(s.effectiveCommunication?.send) || 'always',
+                                                              receive: string(s.effectiveCommunication?.receive) || 'always',
                                                               unread: s.unread === true,
                                                               mark: `${s.lastActivityAt ?? 0}:${s.markedUnreadAt ?? 0}`
                                                             }));
     catalog = new Map(rows.map(x => [x.key, x]));
-    for (const s of (data.list ?? data).sessions)
-      if (catalog.has(s.key)) Object.defineProperties(catalog.get(s.key), {id: {value: s.sessionId}, marked: {value: s.markedUnreadAt ?? null}});
+    for (const s of all)
+      if (catalog.has(s.key)) Object.defineProperties(catalog.get(s.key), {marked: {value: s.markedUnreadAt ?? null}});
     out({type: 'list', rows, sections: sections(rows, groups), writable, talker, limits});
   }
   async function history(older = false) {
@@ -1185,6 +1219,11 @@ export function bridge(client, emit, files = {}) {
         await select(key);
         return;
       }
+      if (op === 'view') {
+        archive = !!m.archived;
+        await list();
+        return;
+      }
       if (op === 'older' && key === selected) {
         await history(true);
         return;
@@ -1215,18 +1254,62 @@ export function bridge(client, emit, files = {}) {
         return;
       }
       if (op === 'new') {
-        const key = `agent:main:dashboard:${randomUUID()}`;
-        const created = await call('sessions.create', {
+        const agent = /^[\w-]+$/.test(string(m.agent)) ? m.agent : cast.main(), key = `agent:${agent}:dashboard:${randomUUID()}`;
+        // A group may have a folder of its own for new conversations.
+        const wanted = string(m.category) ? (await call('sessions.groups.defaults', {}).catch(() => null))?.defaults?.find(d => d.name === m.category) : null;
+        const params = {
           key,
-          agentId: 'main',
+          agentId: agent,
           idempotencyKey: randomUUID(),
           ...string(m.category) ? {category: m.category} : {},
-          ...string(m.title) ? {displayName: m.title} : {}
-        });
+          ...string(m.title) ? {displayName: m.title} : {},
+          ...wanted?.cwd ? {cwd: wanted.cwd} : {},
+          ...wanted?.worktree ? {worktree: true} : {}
+        };
+        // Folders outside the agent's own workspace need administrator access; the person chose this one for the group.
+        const created = await call('sessions.create', params).catch(e => wanted?.cwd && /operator\.admin/.test(e.message) ? client.admin('sessions.create', params) : Promise.reject(e));
         const actual = created.key ?? created.sessionKey ?? key;
         await list();
         if (!catalog.has(actual)) throw Error('new');
         out({type: 'created', key: actual});
+        return;
+      }
+      if (op === 'session' && catalog.has(key)) {
+        try {
+          const done = await cast.session(catalog.get(key), m);
+          await list();
+          if (done?.clip) out({type: 'clip', text: done.clip});
+          if (done?.open && catalog.has(done.open)) out({type: 'created', key: done.open});
+          out({type: 'menu-done', action: m.action, key, value: m.value ?? null});
+        } catch (e) {
+          out({type: 'menu-failed', action: m.action, text: string(e.message).slice(0, 180)});
+          await list();
+        }
+        return;
+      }
+      if (op === 'group') {
+        try {
+          const done = await cast.group(m, [...catalog.values()]);
+          await list();
+          out({type: 'menu-done', action: 'group-' + m.action, key: string(m.move), value: m.value ?? null, keys: done?.archived ?? [], failed: done?.failed ?? 0});
+        } catch (e) {
+          out({type: 'menu-failed', action: 'group-' + m.action, text: string(e.message).slice(0, 180)});
+        }
+        return;
+      }
+      if (op === 'group-defaults') {
+        const d = (await call('sessions.groups.defaults', {})).defaults?.find(d => d.name === m.name) ?? {};
+        out({type: 'group-defaults', name: m.name, cwd: string(d.cwd), worktree: !!d.worktree});
+        return;
+      }
+      if (op === 'agent-create') {
+        try {
+          const id = await cast.create(m);
+          await list();
+          out({type: 'agent-created', id});
+        } catch (e) {
+          out({type: 'menu-failed', action: 'agent-create', text: string(e.message).slice(0, 180)});
+        }
         return;
       }
       if (op === 'move' && catalog.has(key)) {
@@ -1456,7 +1539,7 @@ export async function main(connect = localClient) {
     process.exit(0);
   });
   process.stdout.on('error', () => process.exit(0));
-  const api = bridge({request: (...args) => client.request(...args)}, out, files);
+  const api = bridge({request: (...args) => client.request(...args), picture: p => client.picture(p), admin: (m, p) => client.admin(m, p), origin: () => client.origin}, out, files);
   client = await connect(api.callbacks);
   lines.on('line', line => {
     try {

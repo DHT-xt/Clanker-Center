@@ -455,8 +455,9 @@ void transcript(Box b) {
                 top = y + 15;
                 room = block.width - 32;
             } else {
-                rect({b.x + 17, y + 16, 6, 6}, ice, 3);
-                text("OPENCLAW", b.x + 31, y + 19, 11, ice, true);
+                const string name = agentName(chat.agent);
+                portrait("agent:" + chat.agent, b.x + 15, y + 9, 20, name);
+                text(name, b.x + 43, y + 19, 12, ice, true);
             }
             here = {int(&block - blocks.data()), 0, 0, 0, 0};
             selectable = true;

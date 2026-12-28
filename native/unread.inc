@@ -2,7 +2,7 @@
 // OpenClaw keeps the read state, so a chat read here is also read in the Control UI, and the other way round.
 std::function<bool()> watching = [this] { return bool(SDL_GetWindowFlags(SDL_GetRenderWindow(r)) & SDL_WINDOW_INPUT_FOCUS); };
 int unreadChats(const string &section = {}) const {
-    return std::count_if(chat.rows.begin(), chat.rows.end(), [&](auto &row) { return chat.unread(row) && (section.empty() || row.section == section); });
+    return std::count_if(chat.rows.begin(), chat.rows.end(), [&](auto &row) { return chat.unread(row) && row.state == "active" && (section.empty() || (row.section == section && listed(row))); });
 }
 void acknowledge() { // A reply counts as read only while its chat is really on the screen.
     if (chatOn() && transcriptBox.w > 0 && watching()) chat.acknowledge();

@@ -31,6 +31,7 @@ void loadPrefs() {
     ankiSpot = std::clamp(get("ankiPlace", -1), -1, 5);
     if (get("places", 1) < 2 && ankiSpot >= 2) ++ankiSpot; // Usage came in between
     treeShown = learningOpen;
+    chat.agent = get("agent", string{"main"});
     study.chat = get("studyChat", string{});
     study.assistant = get("assistant", true);
     study.light = get("lightCards", false);
@@ -41,6 +42,7 @@ void savePrefs() {
     prefs["learningOpen"] = learningOpen;
     prefs["ankiPlace"] = ankiSpot;
     prefs["places"] = 2;
+    prefs["agent"] = chat.agent;
     prefs["studyChat"] = study.chat;
     prefs["assistant"] = study.assistant;
     prefs["lightCards"] = study.light;

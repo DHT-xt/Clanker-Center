@@ -433,6 +433,7 @@ static string category(const string &section) {
 bool extraAction(int a) {
     if (a == ChatMove) {
         openMenu(chat.key, mx, my + 16);
+        menuPath = {"sub:group"};
     } else if (a == ChatAttach) {
         pickFiles();
     } else if (a == ChatDismiss) {
@@ -446,13 +447,16 @@ bool extraAction(int a) {
         chat.autoRead = !chat.autoRead;
         if (!chat.autoRead)
             stopSpeech();
-    } else if (a == ChatDelete || a == ChatHeaderMenu + 1) {
-        askDelete(a == ChatDelete);
     } else if (a == ChatCancel) {
         closeOverlays();
     } else if (a == ChatConfirm) {
         if (SDL_GetTicks() - confirm.shown >= 350) {
-            if (confirm.chat) {
+            if (confirm.act == "archive-chat") sessionDo(confirm.id, "archive", true);
+            else if (confirm.act == "archive-group") {
+                std::vector<string> keys;
+                for (auto &row : chat.rows) if (row.section == confirm.id && listed(row)) keys.push_back(row.key);
+                chat.request({{"op", "group"}, {"action", "archive"}, {"name", category(confirm.id)}, {"keys", keys}});
+            } else if (confirm.chat) {
                 if (chat.dictationKey == confirm.id)
                     cancelDictation();
                 chat.removeChat(confirm.id);
@@ -464,10 +468,6 @@ bool extraAction(int a) {
         if (!openSteps.erase(pressedKey))
             openSteps.insert(pressedKey);
         chat.revision++;
-    } else if (a == ChatHeaderMenu) {
-        auto name = category(menuSection);
-        closeOverlays();
-        chat.newChat(name);
     } else if (a >= ChatSpeak && a < ChatHeaderMenu) {
         bool same = chat.speechId == pressedKey;
         stopSpeech();
@@ -510,10 +510,7 @@ bool extraAction(int a) {
         chat.newChat(category(pressedKey));
     } else if (a >= ChatMenu) {
         if (a != ChatMenu + 999) {
-            auto row = chat.find(menuKey);
-            if (row && row->section != pressedKey)
-                chat.move(menuKey, category(pressedKey));
-            menuKey.clear();
+            runMenu(pressedKey);
         }
     } else
         return false;

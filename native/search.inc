@@ -55,6 +55,7 @@ void lookUp() {
         for (size_t i = 0; i < chat.rows.size(); ++i)
             if (!words.empty() || i < 5) {
                 auto &row = chat.rows[i];
+                if (row.state != "active") continue;
                 add({"chat", row.title, row.section.starts_with("category:") ? row.section.substr(9) : "", row.key});
             }
     for (int p = 0; p < (s.live ? 9 : 7); ++p)

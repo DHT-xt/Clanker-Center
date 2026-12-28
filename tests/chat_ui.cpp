@@ -284,7 +284,12 @@ int main(int argc, char **argv) {
         assert(view->dismiss() && !view->dismiss());
         view->openMenu("1", 400, 300);
         draw();
-        clickAction(Native::ChatMenu + 2);
+        auto choose = [&](const string &id) {
+            for (size_t i = 0; i < view->menuGroups.size(); ++i)
+                if (view->menuGroups[i] == id) return clickAction(Native::ChatMenu + int(i));
+            abort();
+        };
+        choose("sub:group"), choose("group:Ideas");
         assert(chat.queue.find("\"category\":\"Ideas\"") != string::npos && chat.queue.find("\"key\":\"1\"") != string::npos);
         chat.queue.clear();
         // Deleting always asks first, and a fresh dialog ignores a double click.
@@ -303,25 +308,26 @@ int main(int argc, char **argv) {
         };
         rightClick(Native::ChatRow + 1);
         draw((dir + "menu.png").c_str());
-        clickAction(Native::ChatDelete);
+        choose("sub:advanced"), choose("delete");
         assert(view->confirm.open && chat.queue.empty() && !has(Native::ChatRow) && !view->wantsText());
         clickAction(Native::ChatConfirm);
         assert(view->confirm.open && chat.queue.empty());
         clickAction(Native::ChatCancel);
         assert(!view->overlayOpen() && chat.queue.empty());
         rightClick(Native::ChatRow + 1);
-        clickAction(Native::ChatDelete);
+        choose("sub:advanced"), choose("delete");
         SDL_Delay(400);
         draw((dir + "delete.png").c_str());
         clickAction(Native::ChatConfirm);
         assert(chat.queue == "{\"key\":\"1\",\"op\":\"delete\"}\n");
         chat.queue.clear();
         rightClick(Native::ChatRow + 4);
-        assert(!has(Native::ChatDelete)); // It is working.
+        choose("sub:advanced");
+        for (size_t i = 0; i < view->menuGroups.size(); ++i) assert(view->menuGroups[i] != "delete" || !has(Native::ChatMenu + int(i))); // It is working.
         view->dismiss();
         draw();
         rightClick(Native::ChatSection + 1);
-        clickAction(Native::ChatHeaderMenu + 1);
+        choose("group-delete");
         assert(!view->confirm.chat && view->confirm.count == 2);
         SDL_Delay(400);
         clickAction(Native::ChatConfirm);

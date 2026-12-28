@@ -442,6 +442,7 @@ class Native : public UI {
         releaseSized();
         releaseSheets();
         releasePictures();
+        releaseFaces();
         releaseModels();
         closeAudio();
         if (pageTexture) SDL_DestroyTexture(pageTexture);
@@ -539,13 +540,14 @@ class Native : public UI {
         if (s.modal)
             dialog();
         navGhost();
+        toastLine();
         auto cur = hand ? pointer : overText ? beam : SDL_GetDefaultCursor();
         overText = false;
         if (SDL_GetCursor() != cur)
             SDL_SetCursor(cur);
     }
     void event(SDL_Event &e) override {
-        if (pictureInput(e) || navInput(e) || questionInput(e) || studyInput(e) || usageInput(e) || selectionInput(e) || panelInput(e) || modelInput(e) || chatInput(e)) return;
+        if (formInput(e) || menuInput(e) || pictureInput(e) || navInput(e) || questionInput(e) || studyInput(e) || usageInput(e) || selectionInput(e) || panelInput(e) || modelInput(e) || chatInput(e)) return;
         if (e.type == SDL_EVENT_WINDOW_MOUSE_LEAVE) {
             mx = my = -1;
             pressed = 0;

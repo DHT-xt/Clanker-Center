@@ -2,7 +2,7 @@
 static constexpr int UsagePage = 8;
 struct UsageState {
     Json_t data, detail; // The last complete report; it stays while a newer one loads.
-    string range = "30d", query, sort = "cost", open, error, saved;
+    string range = "30d", query, creator, creatorName, sort = "cost", open, error, saved;
     std::set<string> days;
     bool cost = true, loading = false, ascending = false, utc = false, family = false, cumulative = false, everyTool = false, exporting = false;
     int split = 1, offset = 0, scroll = 0, most = 0; // Split: total, by type, by provider
@@ -56,7 +56,7 @@ string amountText(double n) const { return use.cost ? money(n) : shortCount(n) +
 void askUsage(bool force = false) {
     use.loading = true;
     use.asked = SDL_GetTicks();
-    chat.request({{"op", "usage"}, {"range", use.range}, {"days", use.days}, {"query", use.query}, {"sort", use.sort}, {"ascending", use.ascending}, {"offset", use.offset}, {"utc", use.utc}, {"family", use.family}, {"force", force}});
+    chat.request({{"op", "usage"}, {"range", use.range}, {"days", use.days}, {"query", use.query}, {"creator", use.creator}, {"sort", use.sort}, {"ascending", use.ascending}, {"offset", use.offset}, {"utc", use.utc}, {"family", use.family}, {"force", force}});
 }
 void askUsageDetail() {
     use.detail = nullptr;
@@ -162,7 +162,7 @@ void usageTop(int x, int w) { // Always in view: range, measure, split, refresh 
     }
     // What narrows the report, each with a way out
     at = x;
-    if (use.days.empty() && use.query.empty()) {
+    if (use.days.empty() && use.query.empty() && use.creator.empty()) {
         string line = use.data.is_object() ? dayName(use.data.value("daily", Json_t::array()).empty() ? use.data.value("start", string{}) : use.data["daily"][0].value("date", string{})) + "  -  " + dayName(use.data.value("end", string{})) : "";
         if (!use.saved.empty() && SDL_GetTicks() - use.savedAt < 9000) line = use.saved;
         else if (!use.error.empty()) line = use.error;
@@ -174,6 +174,7 @@ void usageTop(int x, int w) { // Always in view: range, measure, split, refresh 
     text("Showing", at + 4, 132, 12, dim);
     at += measure("Showing", 12) + 14;
     if (!use.days.empty()) at = usageChip(at, 117, use.days.size() == 1 ? dayName(*use.days.begin(), true) + "  x" : to_string(use.days.size()) + " days  x", "days\n", true);
+    if (!use.creator.empty()) at = usageChip(at, 117, "Started by " + use.creatorName + "  x", "creator\n", true);
     for (size_t from = 0; from < use.query.size();) {
         const size_t end = std::min(use.query.find(' ', from), use.query.size());
         const string term = use.query.substr(from, end - from);
@@ -224,6 +225,46 @@ int plansCard(int x, int y, int w) {
         if (string error = p["error"]; !error.empty()) text(fit(error, b.w - 36, 12), b.x + 18, cy, 12, accent);
     }
     return ((n + cols - 1) / cols) * (tall + 14);
+}
+// Who used the most: the people and agents that started the work, and the agents that did it.
+int whoCards(int x, int y, int w) {
+    const auto &l = use.data["lists"];
+    const bool two = w > 860;
+    const int each = two ? (w - 14) / 2 : w;
+    auto card = [&](Box b, const string &title, const string &note, const Json_t &rows, bool people) {
+        const int tall = 58 + std::max<int>(1, rows.size()) * 66;
+        b.h = std::max(b.h, tall);
+        if (!shows(b)) return b.h;
+        surface(b, 22, Glass::Smoke);
+        text(title, b.x + 20, b.y + 25, 17, fg, true);
+        text(fit(note, b.w - measure(title, 17, 1) - 60, 12), b.x + b.w - 20, b.y + 26, 12, dim, 0, 1);
+        if (rows.empty()) return text("No usage in this date range.", b.x + 20, b.y + 76, 13, dim), b.h;
+        double sum = 0, top = 0;
+        for (auto &v : rows) sum += amount(v), top = std::max(top, amount(v));
+        int cy = b.y + 82;
+        for (auto &v : rows) {
+            const Box row{b.x + 8, cy - 31, b.w - 16, 62};
+            const string name = v["name"], face = v["face"], id = v.value("id", string{});
+            const bool on = people ? use.creator == id : use.query.contains(v["query"].get<string>()), over = usageHit(row, people ? "creator\n" + id + '\n' + name : "query\n" + v["query"].get<string>());
+            on ? surface(row, 18, Glass::Selected, over) : glow(row, 18, over, pressed == usageDown());
+            portrait(face, row.x + 10, cy - 23, 46, name);
+            const int left = row.x + 70, right = row.x + row.w - 14;
+            text(amountText(amount(v)), right, cy - 14, 17, fg, true, 1);
+            text(fit(name, right - left - 130, 15, true), left, cy - 14, 15, fg, true);
+            usageBar({left, cy + 2, right - left, 8}, top ? amount(v) / top : 0, 1);
+            const string more = use.cost ? shortCount(v["tokens"].get<double>()) + " tokens" : money(v["cost"]);
+            text(sum ? percent(amount(v) / sum) : "0%", right, cy + 21, 12, ice, 0, 1);
+            text(fit(people ? (v["kind"].get<string>().empty() ? "" : v["kind"].get<string>() + "  ·  ") + plural(v["count"].get<long long>(), "session") + "  ·  " + more : more, right - left - 70, 12), left, cy + 21, 12, dim);
+            cy += 66;
+        }
+        return b.h;
+    };
+    const auto rowsOf = [&](const char *key) { return std::max<int>(1, l[key].size()); };
+    const int tall = two ? 58 + std::max(rowsOf("creators"), rowsOf("agents")) * 66 : 0;
+    int used = card({x, y, each, tall}, "Who used the most", "By who started the session", l["creators"], true) + 14;
+    if (two) card({x + each + 14, y, w - each - 14, tall}, "By agent", "By who did the work", l["agents"], false);
+    else used += card({x, y + used, each, 0}, "By agent", "By who did the work", l["agents"], false) + 14;
+    return used;
 }
 int modelsCard(int x, int y, int w) {
     const auto &models = use.data["models"], &idle = use.data["idle"];
@@ -474,7 +515,7 @@ int rankCard(Box b, const string &title, const Json_t &rows, const string &none,
 int rankings(int x, int y, int w) { // Short cards packed into columns, as on the official page
     const auto &l = use.data["lists"];
     struct One { const char *title, *key, *none; int kind; };
-    const One all[] = {{"Top providers", "providers", "No provider data yet.", 0}, {"Top tools", "tools", "No tool calls yet.", 1}, {"Top agents", "agents", "No agent data yet.", 0}, {"Started by", "creators", "Not recorded.", 0},
+    const One all[] = {{"Top providers", "providers", "No provider data yet.", 0}, {"Top tools", "tools", "No tool calls yet.", 1}, 
                        {"Peak error days", "errorDays", "No error data yet.", 2}, {"Peak error hours", "errorHours", "No error data yet.", 2}, {"Top channels", "channels", "No channel data yet.", 0}};
     const int cols = w > 980 ? 3 : w > 620 ? 2 : 1, each = (w - 14 * (cols - 1)) / cols;
     std::vector<int> foot(cols, y);
@@ -625,11 +666,12 @@ int sessionsCard(int x, int y, int w) {
             const double n = use.sort == "messages" || use.sort == "errors" ? v[use.sort].get<double>() : amount(v);
             const string value = !v["known"].get<bool>() ? "computing…" : use.sort == "messages" || use.sort == "errors" ? counted(std::llround(n)) + " " + use.sort : amountText(n);
             text(value, b.x + w - 22, cy - 7, 13, fg, true, 1);
-            text(fit(v["title"].get<string>(), w - 80 - measure(value, 13, 1), 13, true), b.x + 20, cy - 7, 13, fg, true);
+            portrait("agent:" + v["agent"].get<string>(), b.x + 18, cy - 15, 30, v["agentName"]);
+            text(fit(v["title"].get<string>(), w - 120 - measure(value, 13, 1), 13, true), b.x + 60, cy - 7, 13, fg, true);
             string meta;
-            for (string piece : {v["channel"].get<string>(), v["provider"].get<string>(), v["model"].get<string>(), counted(v["messages"].get<long long>()) + " msgs", v["calls"].get<int>() ? plural(v["calls"].get<long long>(), "call") : "", v["errors"].get<int>() ? plural(v["errors"].get<long long>(), "error") : "", v["duration"].get<double>() > 0 ? span(v["duration"]) : ""})
+            for (string piece : {v["agentName"].get<string>(), v["channel"].get<string>(), v["provider"].get<string>(), v["model"].get<string>(), counted(v["messages"].get<long long>()) + " msgs", v["calls"].get<int>() ? plural(v["calls"].get<long long>(), "call") : "", v["errors"].get<int>() ? plural(v["errors"].get<long long>(), "error") : "", v["duration"].get<double>() > 0 ? span(v["duration"]) : ""})
                 if (!piece.empty()) meta += (meta.empty() ? "" : "  ·  ") + piece;
-            text(fit(meta, w - 260, 11), b.x + 20, cy + 9, 11, dim);
+            text(fit(meta, w - 300, 11), b.x + 60, cy + 9, 11, dim);
             usageBar({b.x + w - 202, cy + 7, 180, 5}, top ? n / top : 0, 1);
         }
         cy += 46;
@@ -685,6 +727,7 @@ void usagePage(int x, int w) {
     int y = usageBox.y + 6 - use.scroll;
     const int start = y;
     y += plansCard(x, y, w);
+    y += whoCards(x, y, w);
     y += modelsCard(x, y, w);
     if (use.data["total"]["tokens"].get<double>() <= 0 && use.data["messages"].get<int>() == 0) {
         const Box b{x, y, w, 120};
@@ -737,7 +780,13 @@ bool usageAction(int a) {
     } else if (name == "days") use.days.clear(), reload();
     else if (name == "zone") use.utc = !use.utc, use.days.clear(), reload();
     else if (name == "family") use.family = !use.family, reload();
-    else if (name == "clear") use.days.clear(), use.query.clear(), reload();
+    else if (name == "creator") {
+        const auto end = value.rfind('\n');
+        const string id = end == string::npos ? "" : value.substr(0, end);
+        use.creator = use.creator == id ? "" : id;
+        use.creatorName = use.creator.empty() ? "" : value.substr(end + 1);
+        reload();
+    } else if (name == "clear") use.days.clear(), use.query.clear(), use.creator.clear(), reload();
     else if (name == "query") { // Each term is on or off.
         std::vector<string> terms;
         for (size_t from = 0; from < use.query.size();) {

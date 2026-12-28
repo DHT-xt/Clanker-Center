@@ -21,6 +21,7 @@ export function usageParams(m, now = new Date()) {
   const days = list(m.days).filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d));
   if (days.length) p.selectedDays = days;
   if (text(m.query).trim()) p.query = m.query.trim();
+  if (text(m.creator)) p.creatorKey = m.creator;
   return p;
 }
 const totals = t => ({
@@ -31,7 +32,14 @@ const add = (a, b) => (Object.keys(b).forEach(k => a[k] = num(a[k]) + b[k]), a);
 // The runtime that serves Claude plans books its work as claude-cli; people know it as Anthropic.
 const vendor = p => p === 'claude-cli' ? 'anthropic' : p === 'codex-cli' || p === 'openai-codex' ? 'openai' : text(p);
 const names = {anthropic: 'Anthropic', openai: 'OpenAI', openclaw: 'OpenClaw', google: 'Google', 'llama-cpp': 'llama.cpp', ollama: 'Ollama'};
-const actor = c => c.key?.includes('"unknown"') || !c.key ? 'Not recorded' : text(c.actor?.name) || text(c.actor?.label) || (c.actor?.type === 'human' ? c.actor.id === 'gateway-owner' ? 'You' : text(c.actor.id) : text(c.actor?.type) || 'System');
+// Who started a session: a person, an agent or something nobody recorded. `face` names the portrait the window has.
+const actor = (c, {agents, me}) => {
+  const a = c.actor, id = a?.identity?.id ?? a?.id;
+  if (!a || c.key?.includes('"unknown"')) return {name: 'Not recorded', face: '', kind: 'Older sessions'};
+  if (a.type === 'agent') return {name: agents.find(x => x.id === id)?.name ?? (text(a.label) || text(id)), face: 'agent:' + id, kind: 'Agent'};
+  if (a.type === 'human') return id === me.id || !me.id && id === 'gateway-owner' ? {name: me.name || 'You', face: 'me', kind: ''} : {name: text(a.label) || text(id), face: '', kind: 'Person'};
+  return {name: text(a.label) || 'System', face: '', kind: 'System'};
+};
 const merge = (rows, key) => {
   const found = new Map();
   for (const r of rows) {
@@ -41,7 +49,7 @@ const merge = (rows, key) => {
   }
   return [...found.values()].filter(r => r.tokens || r.cost).sort((a, b) => b.cost - a.cost || b.tokens - a.tokens);
 };
-export function usageReport(r, catalog = [], providers = null) {
+export function usageReport(r, catalog = [], providers = null, cast = {agents: [], me: {}}) {
   const a = r.aggregates ?? {}, o = r.overview ?? {}, sum = totals(r.totals), msgs = a.messages ?? {}, lat = a.latency ?? {}, prompt = sum.input + sum.read + sum.write;
   const label = new Map(catalog.map(m => [m.id, text(m.name) || m.id]));
   const models = merge(list(a.byModel), m => vendor(m.provider) + '/' + (text(m.model) || 'unknown')).map(m => {
@@ -75,17 +83,17 @@ export function usageReport(r, catalog = [], providers = null) {
     lists: {
       providers: merge(list(a.byProvider), p => vendor(p.provider)).map(p => ({name: names[p.id] ?? p.id, tokens: p.tokens, cost: p.cost, count: p.count, query: 'provider:' + (p.id === 'anthropic' ? 'claude-cli' : p.id)})),
       tools: list(a.tools?.tools).slice(0, 8).map(t => ({name: t.name, count: t.count, query: 'tool:' + t.name})),
-      agents: list(a.byAgent).map(x => ({name: x.agentId, ...totals(x.totals), query: 'agent:' + x.agentId})).filter(x => x.tokens),
+      agents: list(a.byAgent).map(x => ({name: cast.agents.find(y => y.id === x.agentId)?.name ?? x.agentId, face: 'agent:' + x.agentId, ...totals(x.totals), query: 'agent:' + x.agentId})).filter(x => x.tokens),
       channels: list(a.byChannel).map(x => ({name: x.channel, ...totals(x.totals), query: 'channel:' + x.channel})).filter(x => x.tokens),
       errorDays: list(a.daily).filter(d => d.errors).map(d => ({name: d.date, count: d.errors, rate: rate(d.errors, d.messages)})).sort((x, y) => y.rate - x.rate).slice(0, 5),
       errorHours: Array.from({length: 24}, (_, h) => ({name: pad(h) + ':00', count: num(o.hourlyErrors?.[h]), rate: rate(num(o.hourlyErrors?.[h]), num(o.hourlyMessages?.[h]))})).filter(h => h.count).sort((x, y) => y.rate - x.rate).slice(0, 5),
-      creators: list(a.byCreator).map(c => ({name: actor(c), ...totals(c.totals), count: num(c.sessionCount)})).filter(x => x.tokens)
+      creators: list(a.byCreator).map(c => ({...actor(c, cast), id: text(c.key), ...totals(c.totals), count: num(c.sessionCount)})).filter(x => x.count || x.tokens).sort((x, y) => !x.id.includes('"unknown"') && y.id.includes('"unknown"') ? -1 : x.id.includes('"unknown"') && !y.id.includes('"unknown"') ? 1 : y.tokens - x.tokens).slice(0, 8)
     },
     rows: list(r.sessions).map(s => {
       const u = s.usage ?? {}, main = list(u.modelUsage).toSorted((x, y) => num(y.totals?.totalTokens) - num(x.totals?.totalTokens))[0];
       const model = text(s.model) || text(main?.model);
       return {
-        key: s.key, id: text(s.sessionId), title: text(s.label) || s.key, model: label.get(model) ?? model, provider: names[vendor(s.modelProvider || main?.provider)] ?? vendor(s.modelProvider || main?.provider), channel: text(s.channel),
+        key: s.key, id: text(s.sessionId), agent: text(s.agentId), agentName: cast.agents.find(y => y.id === s.agentId)?.name ?? text(s.agentId), title: text(s.label) || s.key, model: label.get(model) ?? model, provider: names[vendor(s.modelProvider || main?.provider)] ?? vendor(s.modelProvider || main?.provider), channel: text(s.channel),
         tokens: num(u.totalTokens), cost: num(u.totalCost), messages: num(u.messageCounts?.total), errors: num(u.messageCounts?.errors), calls: num(u.toolUsage?.totalCalls), duration: num(u.durationMs),
         updated: num(u.lastActivity) || num(s.updatedAt), known: !!s.usage
       };
@@ -131,7 +139,7 @@ export function exportSessions(sessions) {
 export function exportDaily(days) {
   return sheet([['date', 'inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'totalTokens', 'totalCost'], ...days.map(d => [d.date, d.input, d.output, d.cacheRead, d.cacheWrite, d.totalTokens, d.totalCost])]);
 }
-export function usageHost(call, out, folder) {
+export function usageHost(call, out, folder, cast = () => ({agents: [], me: {}})) {
   let turn = 0, catalog = null, status = null, asked = 0, last = null;
   async function report(m) {
     const mine = ++turn, p = usageParams(m), sort = ['recent', 'tokens', 'cost', 'messages', 'errors'].includes(m.sort) ? m.sort : 'cost';
@@ -146,14 +154,14 @@ export function usageHost(call, out, folder) {
       status = s ?? status;
       if (mine !== turn) return;
       last = {p, r};
-      out({...usageReport(r, catalog ?? [], plans(status)), missing: !status});
+      out({...usageReport(r, catalog ?? [], plans(status), cast()), missing: !status});
     } catch (e) {
       if (mine === turn) out({type: 'usage-error', text: String(e.message ?? e).slice(0, 200)});
     }
   }
   async function session(m) {
     const p = usageParams(m), scope = {key: m.key, ...m.agent ? {agentId: m.agent} : {}};
-    delete p.agentScope, delete p.query;
+    delete p.agentScope, delete p.query, delete p.creatorKey;
     try {
       const {selectedDays, groupBy, ...range} = p;
       const [r, series] = await Promise.all([

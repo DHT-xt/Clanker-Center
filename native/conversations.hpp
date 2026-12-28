@@ -22,6 +22,9 @@ struct Conversations {
         long long started = 0;
         bool unread = false;
         Str mark{}; // Changes with every reply, so only the one that was seen counts as read.
+        Str state = "active", id{}, icon{}, color{}, owner{}, send = "always", receive = "always"; // State: active, snoozed or archived
+        long long wake = 0;
+        bool child = false;
     };
     struct Section {
         Str id, title;
@@ -366,6 +369,14 @@ struct Conversations {
         return nullptr;
     }
     Draft &draft() { return drafts[key]; }
+    struct Agent {
+        Str id, name, emoji;
+    };
+    std::vector<Agent> agents;
+    std::map<Str, Str> faces; // Portrait files: "me" and "agent:<id>"
+    Str me, origin, agent = "main", view = "active"; // My profile, the Gateway's address, whose chats and which of them are listed
+    Str held; // Marked unread by hand while open
+    std::function<void(const Json &)> cast; // People, agents and menus
     std::map<Str, Str> seen; // Read here; the Gateway's list may still say otherwise for a moment.
     bool unread(const Session &row) const {
         auto it = seen.find(row.key);
@@ -373,7 +384,7 @@ struct Conversations {
     }
     void acknowledge() { // The open conversation is on the screen.
         auto *row = online && !waiting() ? find(key) : nullptr;
-        if (!row || !unread(*row)) return;
+        if (!row || !unread(*row) || held == key) return;
         seen[key] = row->mark;
         revision++;
         if (write) request({{"op", "seen"}, {"key", key}});
@@ -476,6 +487,9 @@ struct Conversations {
             (!reconnect && target == key && (loading || syncing || !sessionId.empty())))
             return;
         remember();
+        held.clear();
+        agent = find(target)->agent;
+        view = find(target)->state;
         key = reveal = target;
         modelSettings = {};
         awaitRead = false;
@@ -521,11 +535,21 @@ struct Conversations {
     }
     std::function<void(const Json &)> usage; // Reports for the Usage page
     std::function<void(const Json &)> study; // Everything about Anki goes to its page.
+    void leave() { // No conversation is open.
+        remember();
+        key.clear(), sessionId.clear(), messages.clear(), live.clear(), stream.clear(), model.clear(), notice.clear();
+        modelSettings = {};
+        details = {{}, {}, {}, false, details.revision + 1};
+        closeDoc();
+        loading = syncing = active = canStop = more = focused = false;
+        disabled = true;
+        revision++;
+    }
     void newChat(const Str &category = {}, const Str &title = {}) {
         if (online && write && pending.empty() && !creating) {
             creating = true;
             notice.clear();
-            request({{"op", "new"}, {"category", category}, {"title", title}});
+            request({{"op", "new"}, {"agent", agent}, {"category", category}, {"title", title}});
         }
     }
     void older() {
@@ -556,6 +580,10 @@ struct Conversations {
     }
     void receive(const Json &e) {
         auto type = e.value("type", Str{}), k = e.value("key", Str{});
+        if (type == "people" || type == "clip" || type == "group-defaults" || type == "agent-created" || type.starts_with("menu-")) {
+            if (cast) cast(e);
+            return;
+        }
         if (type.starts_with("anki-")) {
             if (study) study(e);
             return;
@@ -593,7 +621,8 @@ struct Conversations {
             rows.clear();
             for (auto &v : e.at("rows"))
                 rows.push_back({v.at("key"), v.at("title"), v.at("model"), v.at("agent"), v.at("active"),
-                                v.at("disabled"), v.at("updated"), v.at("section"), v.at("started"), v.value("unread", false), v.value("mark", Str{})});
+                                v.at("disabled"), v.at("updated"), v.at("section"), v.at("started"), v.value("unread", false), v.value("mark", Str{}),
+                                v.value("state", Str{"active"}), v.value("id", Str{}), v.value("icon", Str{}), v.value("color", Str{}), v.value("owner", Str{}), v.value("send", Str{"always"}), v.value("receive", Str{"always"}), v.value("wake", 0LL), v.value("child", false)});
             if (e.contains("limits")) {
                 imageLimit = e["limits"].at("image");
                 fileLimit = e["limits"].at("file");

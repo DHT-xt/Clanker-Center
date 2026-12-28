@@ -86,6 +86,13 @@ enum {
     AskBack,
     AskLink,
     AskPick = 14810,
+    AgentButton = 14880,
+    FormField = 14882,
+    FormSubmit = 14887,
+    FormToggle,
+    FormPicture,
+    ToastUndo,
+    AgentPick = 14900,
     SearchFrame = 14999,
     SearchPick = 15000,
     UsageItem = 16000 // Up to 16899
@@ -106,6 +113,8 @@ string target(int a) const {
     if (a == SearchFrame) return {};
     if (a >= ChatModelChoice && a < ChatModelChoice + 40) return at(modelPickerHits, a - ChatModelChoice);
     if (a >= StudyFold && a < ChatSection) return at(hitDecks, a < StudyDeck ? a - StudyFold : a - StudyDeck);
+    if (a >= AgentPick) return at(hitAgents, a - AgentPick);
+    if (a >= AgentButton) return {};
     if (a >= AskPick) return at(hitAsk, a - AskPick);
     if (a >= AskFold) return askShown;
     if (a >= FileSave) return at(hitSave, a - FileSave);
@@ -113,7 +122,7 @@ string target(int a) const {
     if (a >= PanelStep) return at(hitActivity, a - PanelStep);
     if (a >= PanelFile) return at(hitFilesTouched, a - PanelFile);
     if (a >= ChatSteps) return at(hitSteps, a - ChatSteps);
-    if (a >= ChatHeaderMenu) return menuSection;
+    if (a >= ChatHeaderMenu) return {};
     if (a >= ChatSpeak) return at(hitSpeech, a - ChatSpeak);
     if (a >= ChatModelTool) return at(hitTools, a - ChatModelTool);
     if (a >= ChatModel) return at(hitModels, a - ChatModel);
@@ -239,10 +248,20 @@ void chatRow(Box b, int i, bool home, Box clip) {
         l += 32;
     }
     const bool fresh = chat.unread(row);
+    if (const Color c = rowColor(row.color)) { // The colour a person gave it
+        const SDL_FColor k = tint(c, 1);
+        SDL_SetRenderDrawColorFloat(r, k.r, k.g, k.b, .10f);
+        const SDL_FRect wash{float(b.x + 4), float(b.y + 3), float(b.w - 8), float(b.h - 6)};
+        SDL_RenderFillRect(r, &wash);
+        SDL_SetRenderDrawColorFloat(r, k.r, k.g, k.b, 1);
+        const SDL_FRect stripe{float(b.x + 3), float(b.y + 9), 3, float(b.h - 18)};
+        SDL_RenderFillRect(r, &stripe);
+    }
+    if (!row.icon.empty() && !home) text(row.icon, l, y - 10, 14, fg), l += measure(row.icon, 14) + 7;
     int tw = b.x + b.w - l - (home && fresh ? 80 : 57);
     text(fit(row.title, tw, 14, true), l, home ? y : y - 10, 14, fg, true);
     if (!home)
-        text(fit(row.agent + "  /  " + (row.model.empty() ? "OpenClaw" : row.model), b.w - (fresh ? 52 : 30), 12), l, y + 12,
+        text(fit(agentName(row.agent) + "  /  " + (row.model.empty() ? "OpenClaw" : row.model), b.w - (fresh ? 52 : 30), 12), l, y + 12,
              12, dim);
     if (fresh) unreadBall(b.x + b.w - (home ? 62 : 19), home ? y : y + 11, home ? 6 : 7);
     bool waiting = std::any_of(chat.approvals.begin(), chat.approvals.end(),
@@ -254,14 +273,14 @@ void chatRow(Box b, int i, bool home, Box clip) {
     } else if (row.active)
         spinner(b.x + b.w - 20, home ? y : y - 10);
     else
-        text(age(row.updated), b.x + b.w - 11, home ? y : y - 10, 12, dim, false, 1);
+        text(row.state == "snoozed" ? clockTime(row.wake) : age(row.updated), b.x + b.w - 11, home ? y : y - 10, 12, dim, false, 1);
 }
 void sectionHeader(Box b, int i, Box clip) {
     const auto &section = chat.sections[i];
     bool closed = chat.collapsed.contains(section.id), busy = false;
     int count = 0;
     for (auto &row : chat.rows)
-        if (row.section == section.id) {
+        if (row.section == section.id && listed(row)) {
             ++count;
             busy |= row.active;
         }
@@ -287,11 +306,14 @@ void roster(Box b) {
     auto each = [&](auto &&visit) {
         int y = 0;
         for (int k = 0; k < int(chat.sections.size()); ++k) {
+            // Groups belong to everyone; empty ones only take room where they can be filled.
+            const bool some = std::any_of(chat.rows.begin(), chat.rows.end(), [&](auto &row) { return row.section == chat.sections[k].id && listed(row); });
+            if (!some && (chat.view != "active" || !chat.sections[k].id.starts_with("category:") || (chat.agents.size() > 1 && chat.agent != chat.agents.front().id))) continue;
             visit(true, k, y);
             y += header;
             if (!chat.collapsed.contains(chat.sections[k].id))
                 for (int i = 0; i < int(chat.rows.size()); ++i)
-                    if (chat.rows[i].section == chat.sections[k].id) {
+                    if (chat.rows[i].section == chat.sections[k].id && listed(chat.rows[i])) {
                         visit(false, i, y);
                         y += item;
                     }
@@ -337,14 +359,16 @@ void recent(Box b) {
              : chat.notice.empty() ? "Connecting to OpenClaw…"
                                    : "Gateway offline",
              b.x + 24, b.y + 83, 14, dim);
-    for (int i = 0; i < std::min(3, int(chat.rows.size())); ++i) {
-        int h = (b.h - 66) / 3, y = b.y + 53 + i * h;
-        if (i)
+    for (int i = 0, shown = 0; i < int(chat.rows.size()) && shown < 3; ++i) {
+        if (chat.rows[i].state != "active") continue;
+        int h = (b.h - 66) / 3, y = b.y + 53 + shown * h;
+        if (shown++)
             divider(b.x + 24, y, b.w - 48);
         chatRow({b.x + 12, y + 1, b.w - 24, h - 2}, i, true, b);
     }
 }
 #include "unread.inc"
+#include "people.inc"
 #include "rich_text.inc"
 #include "panel.inc"
 #include "search.inc"
@@ -412,7 +436,7 @@ void compose(Box b, int grown) {
     int left = editorBox.x + 15, top = b.y + 19;
     const int line = caretLine();
     if (draft.text.empty())
-        text(chat.disabled && !chat.waiting() ? "Read-only session" : "Message OpenClaw…", left + 3, top, 15, dim);
+        text(chat.disabled && !chat.waiting() ? "Read-only session" : fit("Message " + agentName(chat.agent) + "…", editorBox.w - 34, 15), left + 3, top, 15, dim);
     const SDL_Rect inside{editorBox.x + 3, editorBox.y + EditorTop - 2, editorBox.w - 6, 65 + grown};
     SDL_SetRenderClipRect(r, &inside);
     for (int i = editorScroll / EditorLine; i < int(editing.size()); ++i) {
@@ -457,13 +481,16 @@ void compose(Box b, int grown) {
     // Labels can hide a link's destination, so show the real address before it is opened.
     if (link || !status.empty()) text(fit("/   " + (link ? "Open  " + hoverLink : status), right - left, 12), left, cy, 12, link ? ice : chat.notice.empty() ? dim : accent);
 }
+string rosterCount() {
+    const int n = std::count_if(chat.rows.begin(), chat.rows.end(), [&](auto &row) { return listed(row); });
+    return to_string(n) + (chat.view == "active" ? "" : ' ' + chat.view) + (n == 1 ? " conversation" : " conversations");
+}
 void roster(int x, int l, int h) {
     rosterBox = {x, 83, l, h};
     surface(rosterBox, 24, Glass::Smoke);
-    heading("OpenClaw", x + 18, 116, 18);
-    chatButton({x + l - 95, 99, 80, 34}, ChatRefresh, chat.online ? "Refresh" : "Retry");
+    rosterHead(x, l);
     rect({x + 20, 147, 7, 7}, chat.online ? ice : accent, 3);
-    text(chat.online           ? to_string(chat.rows.size()) + " conversations"
+    text(chat.online           ? rosterCount()
          : chat.notice.empty() ? "Connecting…"
                                : "Offline",
          x + 35, 150, 12, dim);
@@ -530,7 +557,7 @@ void conversations(int x, int w) {
         chatButton({hx -= 94, 108, 86, 34}, ChatOlder, chat.fetching ? "Loading" : "Earlier",
                    !chat.fetching && chat.online);
     text(fit(row->title, hx - px - 36, 18, true), px + 22, 113, 18, fg, true);
-    text(fit(row->agent + "  /  " + (chat.model.empty() ? row->model : chat.model), hx - px - 36, 12), px + 22, 139, 12, ice);
+    text(fit(agentName(row->agent) + "  /  " + (chat.model.empty() ? row->model : chat.model), hx - px - 36, 12), px + 22, 139, 12, ice);
     divider(px + 20, 161, pw - 40);
     const int files = chipHeight(), asked = questionHeight(pw - 36), card = approvalHeight(pw - 36) + asked;
     const int grown = growEditor(editorWidth(pw - 36), s.h - 173 - files - card - 171 - 150);
@@ -724,7 +751,7 @@ void activate(int a) {
         closeOverlays();
         return s.act(a);
     }
-    if (questionAction(a) || studyAction(a) || chatSettingsAction(a) || panelAction(a) || extraAction(a))
+    if (peopleAction(a) || questionAction(a) || studyAction(a) || chatSettingsAction(a) || panelAction(a) || extraAction(a))
         return;
     if (a >= ChatLink) {
         if (!openLink(pressedKey))
@@ -766,12 +793,14 @@ void activate(int a) {
         s.act(a);
 }
 bool wantsText() const override {
+    if (form.open) return true;
     return chatOn() && (chatModelMenu ? modelTab == 0 : !overlayOpen() && (pageFocus || (chat.focused && chat.editable()) || askTyping()));
 }
 bool poll() override {
     if (!s.live)
         return false;
     bool change = chat.pump();
+    chat.cast = [this](const Json_t &e) { peopleEvent(e); };
     pollStudy();
     pollUsage();
     pollModel();
