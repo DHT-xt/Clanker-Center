@@ -122,7 +122,7 @@ bool pollVoice() {
         closeMicrophone();
 
     // Read a finished reply to the person's own message once, when they asked for it.
-    if (chat.awaitRead && !chat.active && !chat.loading && chat.stream.empty() && !chat.messages.empty() &&
+    if (chat.awaitRead && !chat.active && !chat.waiting() && chat.live.empty() && chat.stream.empty() && !chat.messages.empty() &&
         !chat.messages.back().user && !chat.messages.back().body.empty() && chat.submitted.empty()) {
         chat.awaitRead = false;
         if (chat.dictation == Conversations::Quiet) {

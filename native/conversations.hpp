@@ -97,6 +97,27 @@ struct Conversations {
         bool ready = false;
         int revision = 0;
     } details;
+    // What each conversation last looked like, so going back to one shows it at once.
+    struct View {
+        std::vector<Message> messages;
+        std::vector<Part> live;
+        Details details;
+        Str model, stream;
+        long long since = 0;
+        bool more = false, active = false, expanded = false;
+        Uint64 used = 0;
+    };
+    std::map<Str, View> views;
+    bool syncing = false, expanded = false; // Showing a remembered view; earlier pages were loaded.
+    Uint64 opened = 0, viewCount = 0;
+    bool waiting() const { return loading || syncing; }
+    void remember() {
+        if (key.empty() || loading || (sessionId.empty() && !syncing))
+            return;
+        views[key] = {messages, live, details, model, stream, since, more, active, expanded, ++viewCount};
+        while (views.size() > 12)
+            views.erase(std::min_element(views.begin(), views.end(), [](auto &a, auto &b) { return a.second.used < b.second.used; }));
+    }
     struct Doc {
         bool open = false, loading = false, cut = false, net = false, source = false, html = false, md = false, app = false;
         bool natural = false, reads = false, slow = false; // Keep a program's own size; no window yet.
@@ -303,8 +324,8 @@ struct Conversations {
         return nullptr;
     }
     Draft &draft() { return drafts[key]; }
-    bool editable() const { return !key.empty() && !sessionId.empty() && !disabled && pending.empty(); }
-    bool sendable() const { return online && write && editable() && !active; }
+    bool editable() const { return !key.empty() && (!sessionId.empty() || syncing) && !disabled && pending.empty(); }
+    bool sendable() const { return online && write && editable() && !active && !sessionId.empty(); }
     void disconnected() {
         online = write = loading = creating = fetching = canStop = false;
         if (!pending.empty())
@@ -378,6 +399,7 @@ struct Conversations {
     void open(const Str &target) {
         if (!online || !pending.empty() || creating || !find(target))
             return;
+        remember();
         key = reveal = target;
         awaitRead = false;
         collapsed.erase(find(target)->section);
@@ -396,9 +418,27 @@ struct Conversations {
         loading = true;
         focused = false;
         selectAll = false;
-        more = fetching = canStop = active = false;
+        more = fetching = canStop = active = syncing = expanded = false;
         disabled = true;
         scroll = maxScroll = 0;
+        opened = SDL_GetTicks();
+        if (auto it = views.find(key); it != views.end()) {
+            auto &v = it->second;
+            messages = v.messages;
+            live = v.live;
+            stream = v.stream;
+            v.details.revision = details.revision + 1;
+            details = v.details;
+            model = v.model;
+            more = v.more;
+            expanded = v.expanded;
+            active = v.active && find(key)->active;
+            since = v.since;
+            loading = false;
+            syncing = true;
+            disabled = find(key)->disabled;
+            focused = !disabled;
+        }
         revision++;
         request({{"op", "select"}, {"key", key}});
     }
@@ -595,8 +635,10 @@ struct Conversations {
                     discard(f);
                 drafts.erase(it);
             }
+            views.erase(k);
             if (k == key) {
                 key.clear();
+                syncing = false;
                 sessionId.clear();
                 messages.clear();
                 stream.clear();
@@ -703,6 +745,8 @@ struct Conversations {
             pending.clear();
             canStop = e.at("canStop");
             active = true;
+            live.clear();
+            stream.clear();
             awaitRead = autoRead;
             since = now();
             if (draft().text == submitted) {
@@ -734,30 +778,32 @@ struct Conversations {
             return;
         const bool initial = loading, older = e.at("older").get<bool>();
         if (e.at("reset").get<bool>()) {
-            messages.clear();
-            scroll = 0;
+            // The remembered view is replaced in this same step. Its place in the page is kept.
+            if (!syncing)
+                scroll = 0;
+            if (!syncing || !expanded)
+                messages.clear();
         }
         sessionId = e.at("id");
         more = e.at("more");
         model = e.at("model");
         disabled = e.at("disabled");
-        loading = false;
+        loading = syncing = false;
         if (older || e.at("reset").get<bool>())
             fetching = false;
         if (!older) {
             active = e.at("active");
             since = e.at("started");
             canStop = e.at("canStop");
-            if (!active) {
-                stream.clear();
-                live.clear();
-            }
+            // Saved messages and the reply being written always change together.
+            const bool writing = e.contains("live") && e["live"].is_object();
+            stream = writing ? e["live"].at("text").get<Str>() : Str{};
+            live = writing ? readParts(e["live"].at("parts")) : std::vector<Part>{};
         }
         if (initial)
             focused = !disabled;
         std::vector<Message> batch;
-        for (auto &m : e.at("messages"))
-{
+        for (auto &m : e.at("messages")) {
             Message msg{m.at("id"), m.at("text"), m.at("user")};
             if (m.contains("parts"))
                 msg.parts = readParts(m["parts"]);
@@ -769,10 +815,13 @@ struct Conversations {
                 seen.insert(m.id);
             std::erase_if(batch, [&](auto &m) { return seen.contains(m.id); });
             messages.insert(messages.begin(), batch.begin(), batch.end());
+            expanded = true;
         } else {
             if (!batch.empty()) {
                 auto match = std::find_if(messages.begin(), messages.end(),
                                           [&](auto &m) { return m.id == batch.front().id; });
+                if (match == messages.end()) // Nothing in common any more: this is the whole conversation now.
+                    match = messages.begin();
                 messages.erase(match, messages.end());
                 messages.insert(messages.end(), batch.begin(), batch.end());
             }

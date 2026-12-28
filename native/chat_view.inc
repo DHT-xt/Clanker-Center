@@ -301,7 +301,7 @@ void compose(Box b) {
         ++line;
     editorLine = std::max(0, line - 2);
     if (draft.text.empty())
-        text(chat.disabled ? "Read-only session" : "Message OpenClaw…", left + 3, top, 15, dim);
+        text(chat.disabled && !chat.waiting() ? "Read-only session" : "Message OpenClaw…", left + 3, top, 15, dim);
     for (int i = editorLine; i < std::min(int(editing.size()), editorLine + 3); ++i) {
         int cy = top + (i - editorLine) * 21;
         auto &part = editing[i];
@@ -323,7 +323,7 @@ void compose(Box b) {
                     : !chat.online                 ? "Offline · draft kept in this window"
                     : !chat.pending.empty()        ? "Sending…"
                     : chat.active                  ? "OpenClaw is working…"
-                    : !chat.write || chat.disabled ? "Read only"
+                    : !chat.write || (chat.disabled && !chat.waiting()) ? "Read only"
                                                    : "Enter to send   /   Shift + Enter for a new line   /   Drop or paste files";
     // Labels can hide a link's destination, so show the real address before it is opened.
     if (!hoverLink.empty())
@@ -371,7 +371,8 @@ void conversations(int x, int w) {
     const int end = px + pw, mid = px + pw / 2;
     surface({px, 83, pw, h}, 25, Glass::Smoke);
     auto row = chat.find(chat.key);
-    if (!row || chat.loading) {
+    // A quick load keeps the page in place; only a slow one is worth announcing.
+    if (!row || (chat.loading && SDL_GetTicks() - chat.opened > 400)) {
         image("eclipse/clanker-128", mid - 34, 83 + h / 2 - 94, 68, 68);
         text(chat.loading   ? "Loading conversation…"
              : !chat.online ? "OpenClaw Gateway"
@@ -407,7 +408,7 @@ void conversations(int x, int w) {
     transcript({px + 7, 171, pw - 19, bottom - 171});
     if (card)
         approvalCard({px + 18, bottom + 6, pw - 36, card - 14});
-    if (blocks.empty() && !working())
+    if (blocks.empty() && !working() && !chat.waiting())
         text(chat.more ? "Load earlier messages above." : "Start the conversation below.", mid, s.h / 2, 15,
              dim, false, 2);
     if (chat.scroll > 0)

@@ -193,22 +193,61 @@ int promptText(int x, int cy, int size) {
     }
     return x;
 }
-void terminalBox(Box b, float lit) {
+// The ">" of a terminal, drawn as one crisp stroke. Returns where the prompt may start.
+int chevron(int x, int cy, int size, Color c) {
+    const float arm = size * .5f, thick = size * .17f, tip = x + size * .62f;
+    const SDL_FColor col{(c >> 16) / 255.f, ((c >> 8) & 255) / 255.f, (c & 255) / 255.f, 1}, none{col.r, col.g, col.b, 0};
+    for (float side : {-1.f, 1.f}) {
+        const float fx = x, fy = cy + side * arm, tx = tip, ty = cy;
+        const float len = std::hypot(tx - fx, ty - fy), nx = -(ty - fy) / len, ny = (tx - fx) / len;
+        SDL_Vertex v[8];
+        int n = 0, ix[] = {0, 1, 4, 1, 5, 4, 1, 2, 5, 2, 6, 5, 2, 3, 6, 3, 7, 6};
+        for (auto [ex, ey] : {std::pair{fx, fy}, std::pair{tx + (tx - fx) / len * thick * .5f, ty + (ty - fy) / len * thick * .5f}})
+            for (float k : {-thick - .7f, -thick, thick, thick + .7f}) // Soft edges on both sides
+                v[n++] = {{ex + nx * k, ey + ny * k}, std::abs(k) > thick ? none : col, {}};
+        SDL_RenderGeometry(r, nullptr, v, 8, ix, 18);
+    }
+    return x + int(size * 1.35f);
+}
+// Pressed into the surface, in every style: dark inside, shaded from the top left, lit at the lower right lip.
+void sunkenBar(Box b, float lit) {
+    const float radius = jupiter() ? b.h * .5f : ascii() ? 14.f : 9.f;
+    const Color deep = ascii() ? 0x020203 : jupiter() ? 0x0d0716 : 0x070818, floor = ascii() ? 0x0b0b0d : jupiter() ? 0x1d1230 : 0x14163a;
+    softEdge({b.x - 1, b.y - 1, b.w + 2, b.h + 2}, radius + 1, 3, ascii() ? .16f : .2f, .55f, true); // Outer lip
+    softShape(b, radius, blend(deep, ice, .05f * lit), blend(floor, ice, .07f * lit), 1);
+    softEdge(b, radius, 13, ascii() ? .1f : .12f, 1.f, true);
+    softEdge(b, radius, 5, ascii() ? .16f : .2f, .9f, true);
+    if (!ascii())
+        return;
+    const auto &g = sheet(8);
+    field(g, b, [&](int col, int row, float x, float y) { // Light collects as characters along the lower lip.
+        float nx, ny;
+        const float d = edgeDistance(b, radius, x, y, nx, ny), fall = 1 + d / 9;
+        if (d > -1 || d < -9)
+            return;
+        const float v = std::max(0.f, (nx + ny) * .70711f) * fall * (.5f + .3f * lit) * (.75f + .5f * noise(col, row, int(spaceTime * 5)));
+        if (v > .1f)
+            put(g, shade(v), col * g.w, row * g.h, .1f + .4f * v);
+    });
+    flush(g);
+}
+void terminalBox(Box b) {
     if (ascii()) {
-        softEdge(b, 12, 9, .16f, .95f, false);
-        softShape(b, 12, 0x050506, 0x020203, 1);
-        if (lit > .01f) softGlow(b, 12, lit * .55f, false);
+        softEdge(b, 16, 12, .18f, .95f, false);
+        softShape(b, 16, 0x151517, 0x0b0b0d, 1);
         return;
     }
-    const int radius = jupiter() ? 12 : 5;
-    rect({b.x - 1, b.y - 1, b.w + 2, b.h + 2}, ice, radius + 1, 70 + int(110 * lit));
-    rect(b, 0x06070f, radius);
+    const int radius = jupiter() ? 16 : 9;
+    softEdge(b, radius, 14, 0, .8f, false);
+    rect({b.x - 1, b.y - 1, b.w + 2, b.h + 2}, ice, radius + 1, 95);
+    softShape(b, radius, jupiter() ? 0x241734 : 0x1a1c40, jupiter() ? 0x140c22 : 0x0e1028, 1);
 }
 void searchPrompt() {
     const Box b = searchBar();
     const bool over = hit(b, Search);
-    terminalBox(b, warmth(b, over));
-    const int cy = b.y + b.h / 2, x = promptText(b.x + 16, cy, 13);
+    const float lit = warmth(b, over);
+    sunkenBar(b, lit);
+    const int cy = b.y + b.h / 2, x = promptText(chevron(b.x + 18, cy, 15, blend(ice, fg, lit)), cy, 13);
     const int hint = b.w >= 330 ? 62 : 0;
     text(fit("search", b.x + b.w - 20 - hint - x, 13, 3), x, cy, 13, dim, 3);
     if (hint) text("ctrl+k", b.x + b.w - 14, cy, 12, dim, 3, 1);
@@ -229,20 +268,20 @@ void terminal() {
     hit({0, 0, s.w, s.h}, Close);
     const Box bar = searchBar();
     const int w = std::min(std::max(bar.w, 640), s.w - 40), mid = std::clamp(bar.x + bar.w / 2, w / 2 + 20, s.w - w / 2 - 20);
-    const Box b{mid - w / 2, 14, w, 30 + 46 + n * 28 + 44};
+    const Box b{mid - w / 2, 14, w, 30 + 50 + n * 28 + 42};
     hit(b, SearchFrame);
     hand = false;
-    terminalBox(b, 0);
+    terminalBox(b);
     text("clanker - search", b.x + b.w / 2, b.y + 15, 12, dim, 3, 2);
     text("[x]", b.x + b.w - 14, b.y + 15, 12, dim, 3, 1);
     hit({b.x + b.w - 44, b.y, 44, 30}, Close);
-    rect({b.x + 1, b.y + 30, b.w - 2, 1}, ice, 0, 40);
+    sunkenBar({b.x + 10, b.y + 30, b.w - 20, 42}, 0);
     // Prompt, with a block cursor that rests solid while typing.
-    const int cy = b.y + 53, start = promptText(b.x + 18, cy, 15), room = b.x + b.w - 20 - start;
+    const int cy = b.y + 51, start = promptText(chevron(b.x + 26, cy, 17, fg), cy, 15), room = b.x + b.w - 26 - start;
     const string before = s.query.substr(0, searchCaret), after = s.query.substr(searchCaret);
     const float cell = glyph('0', 15, 3).advance;
     const int offset = std::max(0, measure(before, 15, 3) + int(cell) + 2 - room);
-    SDL_Rect clip{start, b.y + 34, room, 40};
+    SDL_Rect clip{start, b.y + 32, room, 38};
     SDL_SetRenderClipRect(r, &clip);
     text(s.query, start - offset, cy, 15, fg, 3);
     if (s.query.empty()) text("chats, pages, files, styles...", start + cell + 6, cy, 15, dim, 3);
@@ -256,7 +295,7 @@ void terminal() {
         }
     }
     SDL_SetRenderClipRect(r, nullptr);
-    int y = b.y + 76;
+    int y = b.y + 80;
     if (found.empty())
         text(fit("search: nothing found for '" + s.query + "'", b.w - 40, 13, 3), b.x + 18, y + 14, 13, dim, 3);
     const string word = folded(s.query.substr(0, s.query.find(' ')));

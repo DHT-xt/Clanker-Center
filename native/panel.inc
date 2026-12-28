@@ -215,6 +215,8 @@ void detailsView(Box b) {
             y += 10;
         }
         if (y == start && paint) {
+            if (!d.ready && SDL_GetTicks() - chat.opened < 700)
+                return y - start;
             text(d.ready ? "Nothing here yet" : "Loading…", b.x + b.w / 2, b.y + b.h / 2 - 12, 15, fg, 0, 2);
             text("Steps and files show up as OpenClaw works.", b.x + b.w / 2, b.y + b.h / 2 + 14, 12, dim, 0, 2);
         }

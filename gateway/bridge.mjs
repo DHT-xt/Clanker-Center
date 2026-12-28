@@ -385,7 +385,18 @@ export function sections(rows, catalog = {}) {
   return ['pinned', ...order].filter(id => id.startsWith('category:') || used.has(id))
       .map(id => ({id, title: labels[id] ?? id.slice(9)}));
 }
-export function bridge(client, out, files = {}) {
+export function bridge(client, emit, files = {}) {
+  // Every message is one complete state: the view may draw after any of them. Repeats are dropped.
+  const lastOut = new Map(), repeats = new Set(['history', 'stream', 'details', 'list']);
+  function out(m) {
+    if (repeats.has(m.type)) {
+      const text = JSON.stringify(m);
+      if (lastOut.get(m.type) === text) return;
+      lastOut.set(m.type, text);
+    } else if (!/^(page-|media|model|doc|saved|speech)/.test(m.type))
+      lastOut.clear();
+    emit(m);
+  }
   // Conservative defaults until the Gateway reports its own policy.
   let limits = {image: 6 * MiB, file: 18 * MiB, total: 18 * MiB};
   const known = new Map(), closed = new Set();
@@ -411,12 +422,15 @@ export function bridge(client, out, files = {}) {
     listed.set(id, path);
     return {id, name, path, size: info.size, view: await viewOf(path, name), at: info.mtimeMs, ...more};
   };
+  const plans = new Map(), touched = new Map();
   async function sendDetails() {
     const key = selected, rev = generation;
     if (!key || !online || !details) return;
     const [card, list] = await Promise.all([
-      call('progressCard.get', {sessionKey: key}).catch(() => null), call('sessions.files.list', {sessionKey: key}).catch(() => null)
-    ]);
+      call('progressCard.get', {sessionKey: key}).catch(() => plans.get(key)), call('sessions.files.list', {sessionKey: key}).catch(() => touched.get(key))
+    ]); // A failed request repeats the last answer instead of emptying the panel.
+    plans.set(key, card);
+    touched.set(key, list);
     const root = string(list?.root), items = new Map();
     const put = async (path, more) => {
       const item = !items.has(path) && await entry(path, more);
@@ -553,7 +567,17 @@ export function bridge(client, out, files = {}) {
     mine.timer.unref();
   }
   // The reply being written: text pieces and tool calls, placed by their offset in the text.
-  let live = null, finished = '', saved = {texts: [], ids: new Set()};
+  let live = null, finished = '', endedAt = 0, saved = {texts: [], ids: new Set()};
+  const settled = new Map(); // A step that has finished never goes back to running.
+  function settle(id, state) {
+    if (state !== 'running') settled.set(id, state);
+    return settled.get(id) ?? state;
+  }
+  // Replacements can be empty or repeat only the closing part; neither may erase what is on screen.
+  function retell(target, text) {
+    if (!text.trim() ? target.text.trim() : target.text.length > text.length && target.text.includes(text.trim())) return;
+    target.text = text;
+  }
   function liveRun(run) {
     if (!live || live.run !== run) live = {run, text: '', tools: [], whole: false};
     return live;
@@ -567,9 +591,10 @@ export function bridge(client, out, files = {}) {
     }
     if (d.args) t.args = d.args;
     if (d.phase === 'result' || d.phase === 'end') t.state = d.isError ? 'failed' : 'done';
+    t.state = settle(t.id, t.state);
   }
-  function showLive() {
-    if (!live || !selected) return;
+  function liveParts() {
+    if (!live) return null;
     let from = 0;
     for (const text of saved.texts) {
       const at = live.text.indexOf(text, from);
@@ -586,7 +611,11 @@ export function bridge(client, out, files = {}) {
       list.push(step(t.id, t.name, t.args, t.state));
     }
     add(live.text.slice(at));
-    if (list.length) out({type: 'stream', key: selected, text: live.text.slice(from).trim(), parts: list});
+    return {text: live.text.slice(from).trim(), parts: list};
+  }
+  function showLive() {
+    const now = selected && liveParts();
+    if (now?.parts.length) out({type: 'stream', key: selected, ...now});
   }
   let selected = '', generation = 0, online = false, writable = false, version = 0;
   let groups = {}, catalog = new Map(), current = null, timer, listTimer, issued = 0;
@@ -634,7 +663,11 @@ export function bridge(client, out, files = {}) {
     const messages = [];
     const typed = new Set(data.messages.filter(m => m.role === 'user' && !m.__openclaw?.importedFrom).map(content));
     const root = await rootOf(key);
-    const working = !!(info.hasActiveRun || data.inFlightRun), results = outcomes(data.messages);
+    // The session row can lag behind both ends of a run: a finished one is over, a fresh one has begun.
+    const own = ownRuns.get(key), run = data.inFlightRun;
+    const over = finished && (run ? run.runId === finished : (info.activeRunIds ?? [finished]).every(id => id === finished));
+    const working = !over && !!(info.hasActiveRun || run) || !!(own && !own.seen && own.run !== finished && Date.now() - own.at < 8000);
+    const results = outcomes(data.messages);
     const turn = data.messages.findLastIndex(m => m.role === 'user' && content(m));
     for (const [index, m] of data.messages.entries()) {
       // CLI runtimes import their own copy of a prompt that had files; the original is already here.
@@ -647,6 +680,8 @@ export function bridge(client, out, files = {}) {
       if (m.role === 'assistant') list.push(...await localFiles(text, list, root));
       if (!list.length) continue;
       for (const p of list)
+        if (p.tool) p.tool.state = settle(p.tool.id, p.tool.state);
+      for (const p of list)
         if (p.media?.id) known.set(p.media.id, {...p.media, key});
       messages.push({
         user: m.role === 'user',
@@ -657,8 +692,8 @@ export function bridge(client, out, files = {}) {
     }
     await noteMoves(data.messages, results, root);
     if (key !== selected || rev !== generation || !online) return; // Looking up files takes a moment.
-    detailsSoon(older ? 100 : 700);
     const reset = !!data.windowReset || current?.id !== id;
+    detailsSoon(older ? 100 : reset ? 30 : 700);
     if (reset) current = {id, expanded: false};
     if (older && !reset) current.expanded = true;
     if (!current.expanded || older) current.cursor = data.olderCursor || '';
@@ -669,21 +704,24 @@ export function bridge(client, out, files = {}) {
         texts: recent.map(content).filter(Boolean),
         ids: new Set(recent.flatMap(m => Array.isArray(m.content) ? m.content : []).filter(p => /^(toolcall|tool_use)$/i.test(p?.type)).map(p => p.id))
       };
-      const run = data.inFlightRun;
-      if (run) {
+      if (run && !over) {
         const target = liveRun(run.runId), text = string(run.text);
         target.text = target.whole ? text.length > target.text.length ? text : target.text : join2(text, target.text);
         target.whole = true;
         for (const e of run.events ?? [])
           if (e.stream === 'tool') noteTool(target, e.data);
-      } else if (!working)
-        live = null;
+      } else if (!working && live) {
+        // Right after a run its last words may not be saved yet. Keep showing them until they are.
+        const spoken = liveParts().parts.filter(p => p.text).length;
+        if (spoken && !saved.texts.length && Date.now() - endedAt < 6000) refresh(600);
+        else live = null;
+      }
     }
     current.disabled = !!info.sendDisabledReason;
-    const active = !!(info.hasActiveRun || data.inFlightRun);
+    const active = working;
     if (!active && !older && ownRuns.get(key)?.seen) ownRuns.delete(key);
     if (!older && active) refresh(6000);
-    if (active && ownRuns.has(key)) ownRuns.get(key).seen = true;
+    if (own && (info.hasActiveRun || run)) own.seen = true;
     out({
       type: 'history',
       key,
@@ -692,13 +730,13 @@ export function bridge(client, out, files = {}) {
       reset,
       more: !!current.cursor,
       messages,
+      live: older && !reset ? undefined : liveParts(),
       active,
       started: active ? data.inFlightRun?.startedAt ?? info.startedAt ?? 0 : 0,
       disabled: current.disabled,
       model: model(info),
       canStop: !!ownRuns.get(key)
     });
-    if (!older && live) showLive();
   }
   async function localFiles(text, list, root) {
     const out = [];
@@ -908,6 +946,9 @@ export function bridge(client, out, files = {}) {
     current = null;
     live = null;
     saved = {texts: [], ids: new Set()};
+    finished = '';
+    for (const type of ['history', 'stream', 'details']) lastOut.delete(type);
+    if (settled.size > 5000) settled.clear();
     mentioned = new Map();
     moved = new Map();
     clearTimeout(detailsTimer);
@@ -1090,7 +1131,7 @@ export function bridge(client, out, files = {}) {
           idempotencyKey: request
         });
         const run = string(result.runId);
-        if (run) ownRuns.set(key, {run, seen: false});
+        if (run) ownRuns.set(key, {run, seen: false, at: Date.now()});
         out({type: 'accepted', key, canStop: !!run});
         refresh();
         roster();
@@ -1173,7 +1214,10 @@ export function bridge(client, out, files = {}) {
       const key = p.sessionKey ?? p.key;
       if (event === 'chat' && ['final', 'aborted', 'error'].includes(p.state)) {
         if (ownRuns.get(key)?.run === p.runId) ownRuns.delete(key);
-        if (key === selected) finished = string(p.runId);
+        if (key === selected) {
+          finished = string(p.runId);
+          endedAt = Date.now();
+        }
         if (key === selected) {
           out({type: 'end', key, failed: p.state === 'error'});
           refresh(180);
@@ -1188,10 +1232,10 @@ export function bridge(client, out, files = {}) {
         // Only the first delta (and replacements) carry the message. The rest just append.
         const target = liveRun(p.runId), full = p.message?.content;
         if (full !== undefined) {
-          target.text = typeof full === 'string' ? full : full.filter(v => v?.type === 'text' && !v.isReasoning).map(v => string(v.text)).join('\n');
+          retell(target, typeof full === 'string' ? full : full.filter(v => v?.type === 'text' && !v.isReasoning).map(v => string(v.text)).join('\n'));
           target.whole = true;
         } else if (p.replace) {
-          target.text = string(p.deltaText);
+          retell(target, string(p.deltaText));
           target.whole = true;
         } else
           target.text += string(p.deltaText);
