@@ -134,7 +134,7 @@ assert.deepEqual(events[0].limits, {image: 10, file: 20, total: 589824});
 assert.equal(events.at(-1).rows.length, 1);
 assert.equal(events.at(-1).rows[0].section, 'category:Alpha');
 assert.equal(events.at(-1).rows[0].started, 1234);
-assert.deepEqual(events.at(-1).sections.map(s => s.title), ['Empty', 'Alpha']);
+assert.deepEqual(events.at(-1).sections.map(s => s.title), ['Empty', 'Other', 'Alpha']);
 // Saved order, unplaced groups before the first built-in section, pins on top, no unused built-ins.
 const saved = {
   groups: ['a', 'b', 'c'].map((name, position) => ({name, position})),

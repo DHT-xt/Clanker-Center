@@ -256,10 +256,14 @@ class Native : public UI {
             divider(37, s.h - 93, w - 50);
         }
         int avatarX = s.compact ? mid - 20 : 35;
-        surface({avatarX, s.h - 76, 40, 40}, 20, Glass::Selected);
-        text("M", avatarX + 20, s.h - 56, 16, fg, true, 2);
+        const Box own{s.compact ? avatarX - 4 : 27, s.h - 82, s.compact ? 48 : w - 28, 52};
+        const bool here = s.live && s.page == ProfilePage, onMe = s.live && hit(own, ProfileOpen);
+        if (here) surface(own, 24, Glass::Selected, onMe);
+        else glow(own, 24, onMe, pressed == ProfileOpen);
+        const string me = s.live ? userName() : "You";
+        portrait("me", avatarX, s.h - 76, 40, me);
         if (!s.compact) {
-            text("You", 87, s.h - 66, 14, fg, true);
+            text(fit(me, w - 110, 14, true), 87, s.h - 66, 14, fg, true);
             text("Personal workspace", 87, s.h - 46, 12, dim);
         }
         roundButton({w + 16, 22, 40, 40}, Collapse, "panel");
@@ -372,7 +376,8 @@ class Native : public UI {
         }
         icon("spark", x + 27, 104, 18, accent);
         text("WEDNESDAY, DECEMBER 23", x + 54, 113, 11, accent, true);
-        if (ascii()) text("Welcome, You", x + 27, 152, 34, fg, true);
+        const string me = s.live ? userName() : "You"; // The painted lettering only exists for this name.
+        if (ascii() || me != "You") text(fit("Welcome, " + me, std::min(560, width - 300), 34, true), x + 27, 152, 34, fg, true);
         else image(art + "welcome", x + 28, 132, jupiter() ? 313 : 276, jupiter() ? 45 : 39);
         text(s.summary(), x + 28, 191, 15, 0xe0e1f1);
         primary(x + 28, 218, "Start review", Review, 164);
@@ -493,7 +498,7 @@ class Native : public UI {
         hitModal = s.modal;
         if (s.modal || lookPage != s.page) themeMenu = false;
         lookPage = s.page;
-        if (s.modal || (!chatOn() && !themeMenu)) closeOverlays();
+        if (s.modal || (!chatOn() && !themeMenu && !form.open)) closeOverlays();
         fragments.clear();
         if (s.live) loadPrefs();
         if (s.live && s.page == 2) { // Learning is a folder here, not a page.
@@ -515,6 +520,8 @@ class Native : public UI {
             studyPage(x, w);
         else if (s.live && s.page == UsagePage)
             usagePage(x, w);
+        else if (s.live && s.page == ProfilePage)
+            profilePage(x, w);
         else if (s.page)
             list(s.page, {x, 90, w, 70 + 74 * (int)items[s.page].size()}, true);
         else
@@ -540,6 +547,7 @@ class Native : public UI {
         if (s.modal)
             dialog();
         navGhost();
+        carryGhost();
         toastLine();
         auto cur = hand ? pointer : overText ? beam : SDL_GetDefaultCursor();
         overText = false;
@@ -547,7 +555,7 @@ class Native : public UI {
             SDL_SetCursor(cur);
     }
     void event(SDL_Event &e) override {
-        if (formInput(e) || menuInput(e) || pictureInput(e) || navInput(e) || questionInput(e) || studyInput(e) || usageInput(e) || selectionInput(e) || panelInput(e) || modelInput(e) || chatInput(e)) return;
+        if (formInput(e) || menuInput(e) || pictureInput(e) || navInput(e) || questionInput(e) || studyInput(e) || usageInput(e) || profileInput(e) || arrangeInput(e) || selectionInput(e) || panelInput(e) || modelInput(e) || chatInput(e)) return;
         if (e.type == SDL_EVENT_WINDOW_MOUSE_LEAVE) {
             mx = my = -1;
             pressed = 0;

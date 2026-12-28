@@ -40,17 +40,17 @@ void unreadBall(float cx, float cy, float radius, int count = 0) { // A count is
     }
 }
 // A filled circle with a soft outline, brighter towards the top left.
-void ruby(float cx, float cy, float radius, int n, float turn, SDL_FColor light, SDL_FColor dark) {
+void ruby(float cx, float cy, float radius, int n, float turn, SDL_FColor light, SDL_FColor dark, float solid = 1) {
     std::vector<SDL_Vertex> v;
     auto tone = [&](float a, float alpha) {
         const float k = .5f - .5f * std::cos(a - .7853982f);
-        return SDL_FColor{dark.r + (light.r - dark.r) * k, dark.g + (light.g - dark.g) * k, dark.b + (light.b - dark.b) * k, alpha};
+        return SDL_FColor{dark.r + (light.r - dark.r) * k, dark.g + (light.g - dark.g) * k, dark.b + (light.b - dark.b) * k, alpha * solid};
     };
     const float half = .6f / scale;
     for (int i = 0; i < n; ++i) {
         const float a = turn + i * 6.2831853f / n, b = turn + (i + 1) * 6.2831853f / n;
         auto at = [&](float angle, float d) { return SDL_FPoint{cx + std::cos(angle) * d, cy + std::sin(angle) * d}; };
-        const SDL_FColor mid{(light.r + dark.r) / 2, (light.g + dark.g) / 2, (light.b + dark.b) / 2, 1};
+        const SDL_FColor mid{(light.r + dark.r) / 2, (light.g + dark.g) / 2, (light.b + dark.b) / 2, solid};
         v.push_back({{cx, cy}, mid, {}});
         v.push_back({at(a, radius - half), tone(a, 1), {}});
         v.push_back({at(b, radius - half), tone(b, 1), {}});

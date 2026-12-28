@@ -60,6 +60,22 @@ struct Conversations {
         Str text;
         size_t caret = 0;
         std::vector<File> files{};
+        size_t anchor = Str::npos; // Where a selection began; it ends at the caret.
+        std::pair<size_t, size_t> chosen() const {
+            const size_t a = std::min(anchor == Str::npos ? caret : anchor, text.size()), b = std::min(caret, text.size());
+            return {std::min(a, b), std::max(a, b)};
+        }
+        bool selected() const { return chosen().first != chosen().second; }
+        void letGo() { anchor = Str::npos; }
+        void all() { anchor = 0, caret = text.size(); }
+        bool cut() { // Removes what is selected.
+            const auto [a, b] = chosen();
+            letGo();
+            if (a == b) return false;
+            text.erase(a, b - a);
+            caret = a;
+            return true;
+        }
     };
     struct Approval {
         Str id, kind, title, body, warning, where, session;
@@ -255,6 +271,7 @@ struct Conversations {
         if (d.text.size() + text.size() + 2 > 32768)
             return;
         d.caret = std::min(d.caret, d.text.size());
+        d.letGo();
         Str add = d.caret && !strchr(" \n", d.text[d.caret - 1]) ? " " + text : text;
         d.text.insert(d.caret, add);
         d.caret += add.size();
@@ -356,7 +373,7 @@ struct Conversations {
     std::map<Str, Draft> drafts;
     Str key, sessionId, model, stream, notice, pending, submitted;
     bool online = false, write = false, loading = false, creating = false, active = false, canStop = false;
-    bool more = false, fetching = false, disabled = true, focused = false, selectAll = false;
+    bool more = false, fetching = false, disabled = true, focused = false;
     int scroll = 0, maxScroll = 0, listScroll = 0, revision = 0;
     SDL_Process *child = nullptr;
     const char *helper = "gateway/bridge.mjs";
@@ -376,6 +393,7 @@ struct Conversations {
     std::map<Str, Str> faces; // Portrait files: "me" and "agent:<id>"
     Str me, origin, agent = "main", view = "active"; // My profile, the Gateway's address, whose chats and which of them are listed
     Str held; // Marked unread by hand while open
+    std::function<void(const Json &)> profile; // The person's own page
     std::function<void(const Json &)> cast; // People, agents and menus
     std::map<Str, Str> seen; // Read here; the Gateway's list may still say otherwise for a moment.
     bool unread(const Session &row) const {
@@ -508,7 +526,6 @@ struct Conversations {
         model.clear();
         loading = true;
         focused = false;
-        selectAll = false;
         more = fetching = canStop = active = syncing = expanded = false;
         disabled = true;
         scroll = maxScroll = 0;
@@ -580,6 +597,10 @@ struct Conversations {
     }
     void receive(const Json &e) {
         auto type = e.value("type", Str{}), k = e.value("key", Str{});
+        if (type == "profile" || type == "connections") {
+            if (profile) profile(e);
+            return;
+        }
         if (type == "people" || type == "clip" || type == "group-defaults" || type == "agent-created" || type.starts_with("menu-")) {
             if (cast) cast(e);
             return;
@@ -888,6 +909,7 @@ struct Conversations {
                 return;
             }
             if (op == "move") {
+                request({{"op", "refresh"}}); // The list shows it where it was again.
                 notice = "Could not move the conversation.";
                 return;
             }
@@ -925,7 +947,6 @@ struct Conversations {
                     discard(f);
                 draft() = {};
             }
-            selectAll = false;
             scroll = 0;
             revision++;
             return;

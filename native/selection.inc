@@ -221,11 +221,11 @@ bool selectionInput(SDL_Event &e) {
         copiedAt = 0;
         copyX = e.button.x;
         copyY = e.button.y;
-        chat.selectAll = false;
+        chat.draft().letGo();
         pressed = 0;
         return true;
     }
-    if (e.type == SDL_EVENT_KEY_DOWN && selected() && (e.key.mod & SDL_KMOD_CTRL) && e.key.key == SDLK_C && !chat.selectAll) return copySelection();
+    if (e.type == SDL_EVENT_KEY_DOWN && selected() && (e.key.mod & SDL_KMOD_CTRL) && e.key.key == SDLK_C && !chat.draft().selected()) return copySelection();
     return false;
 }
 void selectionOverlay(Box b) { // The copy button beside the pointer, and scrolling while dragging past an edge

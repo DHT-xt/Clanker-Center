@@ -19,8 +19,8 @@ struct Entry {
     string title, sub;
 };
 inline const string nav[] = {"Overview", "Conversations", "Learning",  "Tasks",
-                             "Projects", "Library",       "Playground", "Anki", "Usage"};
-inline const string icons[] = {"home", "chat", "study", "tasks", "project", "book", "cube", "cards", "usage"};
+                             "Projects", "Library",       "Playground", "Anki", "Usage", "Profile"};
+inline const string icons[] = {"home", "chat", "study", "tasks", "project", "book", "cube", "cards", "usage", "user"};
 inline const std::vector<Entry> items[] = {
     {},
     {{"Vulkan fluid simulation", "12 min ago"},
@@ -109,7 +109,7 @@ struct State {
             revealed = false;
             if (++question == 4)
                 modal = 0;
-        } else if (a >= Page && a < Page + 9) {
+        } else if (a >= Page && a < Page + 10) {
             page = a - Page;
             modal = 0;
         } else if (a >= Detail) {

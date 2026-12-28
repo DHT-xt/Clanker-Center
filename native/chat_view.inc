@@ -95,7 +95,15 @@ enum {
     AgentPick = 14900,
     SearchFrame = 14999,
     SearchPick = 15000,
-    UsageItem = 16000 // Up to 16899
+    UsageItem = 16000, // Up to 16899
+    ProfileOpen = 17000,
+    ProfileName,
+    ProfilePhoto,
+    ProfileNameBack,
+    ProfilePhotoBack,
+    ProfileSyncName,
+    ProfileSyncPhoto,
+    ProfileRefresh
 };
 std::vector<string> hitKeys, hitLinks, hitMedia, hitFiles, hitDecisions, hitModels, hitTools, hitSpeech, hitSteps, hitFilesTouched, hitActivity, hitPreview, hitSave, menuGroups;
 string menuKey; // Conversation whose group menu is open.
@@ -108,6 +116,7 @@ std::vector<string> modelPickerHits;
 // Stable identity for a dynamic target. Updates can reorder rows between press and release.
 string target(int a) const {
     auto at = [](auto &list, int i) { return i < int(list.size()) ? list[i] : string{}; };
+    if (a >= ProfileOpen) return {};
     if (a >= UsageItem) return at(hitUsage, a - UsageItem);
     if (a >= SearchPick) return a - SearchPick < int(found.size()) ? found[a - SearchPick].key() : string{};
     if (a == SearchFrame) return {};
@@ -306,17 +315,14 @@ void roster(Box b) {
     auto each = [&](auto &&visit) {
         int y = 0;
         for (int k = 0; k < int(chat.sections.size()); ++k) {
-            // Groups belong to everyone; empty ones only take room where they can be filled.
-            const bool some = std::any_of(chat.rows.begin(), chat.rows.end(), [&](auto &row) { return row.section == chat.sections[k].id && listed(row); });
-            if (!some && (chat.view != "active" || !chat.sections[k].id.starts_with("category:") || (chat.agents.size() > 1 && chat.agent != chat.agents.front().id))) continue;
+            if (!sectionShown(chat.sections[k].id)) continue;
             visit(true, k, y);
             y += header;
-            if (!chat.collapsed.contains(chat.sections[k].id))
-                for (int i = 0; i < int(chat.rows.size()); ++i)
-                    if (chat.rows[i].section == chat.sections[k].id && listed(chat.rows[i])) {
-                        visit(false, i, y);
-                        y += item;
-                    }
+            if (!chat.collapsed.contains(chat.sections[k].id) && !(carry.on && carry.group)) // Moving a group, only headers are in the way.
+                for (int i : rowsOf(chat.sections[k].id)) {
+                    visit(false, i, y);
+                    y += item;
+                }
             y += 6;
         }
         return y;
@@ -333,14 +339,20 @@ void roster(Box b) {
     chat.listScroll = std::clamp(chat.listScroll, 0, limit);
     SDL_Rect clip{b.x, b.y, b.w, b.h};
     SDL_SetRenderClipRect(r, &clip);
+    slots.clear();
+    string under; // The section the rows below belong to
     each([&](bool head, int i, int y) {
         y += b.y - chat.listScroll;
+        if (head) under = chat.sections[i].id;
+        slots.push_back({head, head ? under : chat.rows[i].key, under, {b.x, y, b.w - 7, (head ? header : item) - 3}});
         if (y >= b.y + b.h || y + item <= b.y) return;
         if (head)
             sectionHeader({b.x, y, b.w - 7, header - 3}, i, b);
         else
             chatRow({b.x, y, b.w - 7, item - 3}, i, false, b);
+        if (carry.on && carry.id == slots.back().id) rect(slots.back().box, base, 13, 165); // The place it left
     });
+    carryMarks(b);
     SDL_SetRenderClipRect(r, nullptr);
     if (limit) {
         int thumb = std::max(28, b.h * b.h / total);
@@ -369,6 +381,7 @@ void recent(Box b) {
 }
 #include "unread.inc"
 #include "people.inc"
+#include "arrange.inc"
 #include "rich_text.inc"
 #include "panel.inc"
 #include "search.inc"
@@ -376,6 +389,7 @@ void recent(Box b) {
 #include "anki.inc"
 #include "questions.inc"
 #include "usage.inc"
+#include "profile.inc"
 #include "viewer.inc"
 static int editorWidth(int w) { return w < 430 ? w - 98 : w - 148; }
 // How much taller than three lines the message box is. It grows with the text, then scrolls.
@@ -432,6 +446,12 @@ void compose(Box b, int grown) {
     const bool slim = b.w < 430; // The study assistant is narrow: icons instead of words.
     editorBox = {b.x + 46, b.y, editorWidth(b.w), 80 + grown};
     bool over = enabled && hit(editorBox, ChatEdit);
+    if (over && !drawingBackdrop) hand = false, overText = true;
+    if (editorHold && (my < editorBox.y + 6 || my > editorBox.y + editorBox.h - 6) && editorScrollMax) { // Dragging past an edge goes on.
+        editorScroll = std::clamp(editorScroll + (my < editorBox.y + 6 ? -7 : 7), 0, editorScrollMax);
+        editorPoint(mx, my);
+        easing = true;
+    }
     surface(editorBox, 17, Glass::Well, over || chat.focused);
     int left = editorBox.x + 15, top = b.y + 19;
     const int line = caretLine();
@@ -443,10 +463,14 @@ void compose(Box b, int grown) {
         int cy = top + i * EditorLine - editorScroll;
         if (cy > inside.y + inside.h + EditorLine) break;
         auto &part = editing[i];
-        if (chat.selectAll)
-            rect({left, cy - 10, part.width, 21}, ice, 0, 75);
+        if (const auto [from, to] = draft.chosen(); from < to && from <= part.end && to > part.start) {
+            const size_t a = std::max(from, part.start), z = std::min(to, part.end);
+            const int x0 = measure(draft.text.substr(part.start, a - part.start), 15), x1 = measure(draft.text.substr(part.start, z - part.start), 15);
+            const bool on = to > part.end && i + 1 < int(editing.size()) && editing[i + 1].start > part.end; // The line break is in it too.
+            rect({left + x0, cy - 10, std::max(0, x1 - x0) + (on ? 6 : 0), 21}, ice, 0, chat.focused ? 82 : 48);
+        }
         text(draft.text.substr(part.start, part.end - part.start), left, cy, 15);
-        if (i == line && enabled && chat.focused && !chat.selectAll && !s.modal) {
+        if (i == line && enabled && chat.focused && !s.modal) {
             int dx = measure(draft.text.substr(part.start, draft.caret - part.start), 15);
             rect({left + dx, cy - 9, 1, 19}, ice);
         }
@@ -573,6 +597,58 @@ void conversations(int x, int w) {
         chatButton({end - 109, bottom - 34, 89, 30}, ChatBottom, "Latest");
     compose({px + 18, s.h - 145 - grown, pw - 36, 115 + grown}, grown);
 }
+bool editorHold = false; // Selecting with the mouse
+void editorPoint(int x, int y) { // Puts the caret at the place nearest to the pointer.
+    freshLines();
+    auto &d = chat.draft();
+    const int line = (y - editorBox.y - EditorTop + editorScroll) >= 0 ? (y - editorBox.y - EditorTop + editorScroll) / EditorLine : -1;
+    if (line < 0) d.caret = 0;
+    else if (line >= int(editing.size())) d.caret = d.text.size();
+    else d.caret = caretAt(line, x - editorBox.x - 15);
+    edited.caret = d.caret; // The pointer decides what is in view.
+}
+bool editorMouse(SDL_Event &e) { // One click places the caret, two take a word, three a paragraph, dragging takes any part.
+    if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN && e.button.button == SDL_BUTTON_LEFT) {
+        if (actionAt(e.button.x, e.button.y) != ChatEdit) return false;
+        mx = e.button.x, my = e.button.y;
+        auto &d = chat.draft();
+        const bool shift = (SDL_GetModState() & SDL_KMOD_SHIFT) && chat.focused;
+        if (shift && d.anchor == string::npos) d.anchor = d.caret;
+        clearSelection();
+        editorPoint(mx, my);
+        chat.focused = true;
+        askFocus = false;
+        pressed = 0;
+        editorHold = true;
+        if (!shift) d.anchor = d.caret;
+        if (e.button.clicks == 2) {
+            auto inside = [&](size_t i) { return i < d.text.size() && ((d.text[i] & 0x80) || isalnum((unsigned char)d.text[i]) || d.text[i] == '_'); };
+            size_t a = d.caret, b = d.caret;
+            if (!inside(a) && a && inside(a - 1)) --a;
+            while (a && inside(a - 1)) --a;
+            while (inside(b)) ++b;
+            d.anchor = a, d.caret = b, editorHold = false;
+        } else if (e.button.clicks >= 3) {
+            const size_t a = d.caret ? d.text.rfind('\n', d.caret - 1) : string::npos, b = d.text.find('\n', d.caret);
+            d.anchor = a == string::npos ? 0 : a + 1, d.caret = b == string::npos ? d.text.size() : b, editorHold = false;
+        }
+        edited.caret = d.caret;
+        return true;
+    }
+    if (!editorHold) return false;
+    if (e.type == SDL_EVENT_MOUSE_MOTION) {
+        mx = e.motion.x, my = e.motion.y;
+        editorPoint(mx, my);
+        return true;
+    }
+    if (e.type == SDL_EVENT_MOUSE_BUTTON_UP && e.button.button == SDL_BUTTON_LEFT) {
+        editorHold = false;
+        if (!chat.draft().selected()) chat.draft().letGo();
+        return true;
+    }
+    if (e.type == SDL_EVENT_WINDOW_FOCUS_LOST) editorHold = false;
+    return false;
+}
 Box editorBar() const { return editorScrollMax ? Box{editorBox.x + editorBox.w - 17, editorBox.y + 8, 17, editorBox.h - 16} : Box{}; }
 bool editorBarInput(SDL_Event &e) {
     auto follow = [&](float y) {
@@ -601,15 +677,12 @@ void editDraft(string value) {
     if (!chat.editable() || value.empty())
         return;
     auto &d = chat.draft();
-    if ((chat.selectAll ? 0 : d.text.size()) + value.size() > 32768) {
+    const auto [from, to] = d.chosen();
+    if (d.text.size() - (to - from) + value.size() > 32768) {
         chat.notice = "Message exceeds 32 KiB.";
         return;
     }
-    if (chat.selectAll) {
-        d.text.clear();
-        d.caret = 0;
-    }
-    chat.selectAll = false;
+    d.cut(); // What is selected gives way.
     d.text.insert(d.caret, value);
     d.caret += value.size();
 }
@@ -620,7 +693,8 @@ bool chatInput(SDL_Event &e) {
     if (overlayOpen() && (e.type == SDL_EVENT_MOUSE_WHEEL || e.type == SDL_EVENT_KEY_DOWN ||
                              e.type == SDL_EVENT_TEXT_INPUT || e.type == SDL_EVENT_DROP_FILE))
         return true;
-    if (!overlayOpen() && editorBarInput(e)) return true;
+    if (overlayOpen()) editorHold = false;
+    else if (editorBarInput(e) || editorMouse(e)) return true;
     if (e.type == SDL_EVENT_DROP_FILE && e.drop.data) {
         chat.attach(chat.key, e.drop.data);
         return true;
@@ -630,7 +704,7 @@ bool chatInput(SDL_Event &e) {
         if (a >= ChatRow && a < ChatLink && chat.write)
             openMenu(target(a), e.button.x, e.button.y);
         auto group = (a >= ChatSection && a < ChatRow) || (a >= ChatSectionNew && a < ChatMedia) ? target(a) : string{};
-        if (group.starts_with("category:") && chat.write) {
+        if (!group.empty() && (group.starts_with("category:") ? chat.write : manual.contains(manualKey(group)))) {
             closeOverlays();
             menuSection = group;
             menuX = e.button.x;
@@ -686,23 +760,36 @@ bool chatInput(SDL_Event &e) {
             } while (p < d.text.size() && (d.text[p] & 0xc0) == 0x80);
         return p;
     };
-    auto clearText = [&]() {
-        d.text.clear();
-        d.caret = 0;
+    const bool shift = e.key.mod & SDL_KMOD_SHIFT;
+    // Shift extends the selection from where it began; moving without it lets go.
+    auto moving = [&] {
+        if (!shift) d.letGo();
+        else if (d.anchor == string::npos) d.anchor = d.caret;
+    };
+    auto word = [&](int by) { // The next edge of a word
+        auto space = [&](size_t i) { return strchr(" \n\t", d.text[i]) != nullptr; };
+        size_t p = d.caret;
+        if (by < 0) {
+            while (p && space(p - 1)) --p;
+            while (p && !space(p - 1)) --p;
+        } else {
+            while (p < d.text.size() && !space(p)) ++p;
+            while (p < d.text.size() && space(p)) ++p;
+        }
+        return p;
     };
     if (ctrl && k == SDLK_A)
-        chat.selectAll = true;
+        d.all();
     else if (ctrl && k == SDLK_V) {
         char *p = pasteImage() ? nullptr : SDL_GetClipboardText();
         if (p) {
             editDraft(p);
             SDL_free(p);
         }
-    } else if (ctrl && (k == SDLK_C || k == SDLK_X) && chat.selectAll) {
-        SDL_SetClipboardText(d.text.c_str());
-        if (k == SDLK_X) {
-            clearText();
-            chat.selectAll = false;
+    } else if (ctrl && (k == SDLK_C || k == SDLK_X)) {
+        if (const auto [a, b] = d.chosen(); a != b) {
+            SDL_SetClipboardText(d.text.substr(a, b - a).c_str());
+            if (k == SDLK_X) d.cut();
         }
     } else if (k == SDLK_RETURN || k == SDLK_KP_ENTER) {
         if (e.key.mod & SDL_KMOD_SHIFT)
@@ -710,24 +797,26 @@ bool chatInput(SDL_Event &e) {
         else if (!e.key.repeat)
             chat.send();
     } else if (k == SDLK_BACKSPACE || k == SDLK_DELETE) {
-        if (chat.selectAll)
-            clearText();
-        else if (k == SDLK_BACKSPACE) {
+        if (d.cut()) {
+        } else if (k == SDLK_BACKSPACE) {
             auto p = prev();
             d.text.erase(p, d.caret - p);
             d.caret = p;
         } else
             d.text.erase(d.caret, next() - d.caret);
-        chat.selectAll = false;
     } else if (k == SDLK_UP || k == SDLK_DOWN) {
+        moving();
         freshLines();
         const int line = caretLine(), to = line + (k == SDLK_UP ? -1 : 1);
         if (to < 0 || to >= int(editing.size())) d.caret = to < 0 ? 0 : d.text.size();
         else d.caret = caretAt(to, measure(d.text.substr(editing[line].start, d.caret - editing[line].start), 15));
-        chat.selectAll = false;
     } else if (k == SDLK_LEFT || k == SDLK_RIGHT || k == SDLK_HOME || k == SDLK_END) {
-        d.caret = k == SDLK_LEFT ? prev() : k == SDLK_RIGHT ? next() : k == SDLK_HOME ? 0 : d.text.size();
-        chat.selectAll = false;
+        const auto [a, b] = d.chosen();
+        if (!shift && !ctrl && a != b && (k == SDLK_LEFT || k == SDLK_RIGHT)) d.caret = k == SDLK_LEFT ? a : b, d.letGo(); // To that side of it
+        else {
+            moving();
+            d.caret = k == SDLK_LEFT ? ctrl ? word(-1) : prev() : k == SDLK_RIGHT ? ctrl ? word(1) : next() : k == SDLK_HOME ? 0 : d.text.size();
+        }
     }
     return true;
 }
@@ -736,7 +825,7 @@ void activate(int a) {
         return;
     if (a == SearchFrame)
         return;
-    if (usageAction(a)) return;
+    if (profileAction(a) || usageAction(a)) return;
     if (a >= SearchPick) {
         const auto chosen = found[a - SearchPick];
         return openFound(chosen);
@@ -785,10 +874,6 @@ void activate(int a) {
     } else if (a == ChatEdit) {
         chat.focused = true;
         askFocus = false;
-        chat.selectAll = false;
-        auto &d = chat.draft();
-        freshLines();
-        d.caret = caretAt(std::clamp((my - editorBox.y - EditorTop + editorScroll) / EditorLine, 0, int(editing.size()) - 1), mx - editorBox.x - 15);
     } else
         s.act(a);
 }
@@ -803,6 +888,7 @@ bool poll() override {
     chat.cast = [this](const Json_t &e) { peopleEvent(e); };
     pollStudy();
     pollUsage();
+    pollProfile();
     pollModel();
     change |= pollCard();
     acknowledge();
@@ -811,6 +897,12 @@ bool poll() override {
     return pollVoice() || change;
 }
 bool dismiss() override {
+    if (carry.on || navDrag) { // Escape puts it back where it was.
+        if (carry.on && carry.group) chat.listScroll = carry.scroll;
+        carry = {};
+        navHeld = navDrag = false;
+        return true;
+    }
     if (chatOn() && !overlayOpen() && chat.dictation != Conversations::Quiet) {
         cancelDictation();
         return true;

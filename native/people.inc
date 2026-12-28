@@ -215,7 +215,7 @@ void formPanel() {
     if (!form.error.empty()) text(fit(form.error, b.w - 270, 12), b.x + 26, b.y + b.h - 36, 12, 0xff9aa8);
     chatButton({b.x + b.w - 236, b.y + b.h - 54, 98, 36}, ChatDismiss, "Cancel", !form.busy);
     const bool need = form.kind != "rename" && form.kind != "icon" && form.kind != "defaults";
-    chatButton({b.x + b.w - 128, b.y + b.h - 54, 102, 36}, FormSubmit, form.busy ? "Working…" : form.submit, !form.busy && chat.online && (!need || !Conversations::trimmed(form.fields[0].value).empty()), true);
+    chatButton({b.x + b.w - 128, b.y + b.h - 54, 102, 36}, FormSubmit, form.busy ? "Working…" : form.submit, !form.busy && (chat.online || form.kind == "me") && (!need || !Conversations::trimmed(form.fields[0].value).empty()), true);
 }
 void submitForm() {
     if (form.busy || form.fields.empty()) return;
@@ -235,8 +235,19 @@ void submitForm() {
         const long long at = t.tm_mday ? std::mktime(&t) * 1000LL : 0;
         if (at <= Conversations::now()) return void(form.error = "Use a future date, as 2027-01-15 09:00");
         sessionDo(form.key, "snooze", at);
-    } else if (form.kind == "rename" || form.kind == "icon") sessionDo(form.key, form.kind, value);
-    else if (form.kind == "group-rename") chat.request({{"op", "group"}, {"action", "rename"}, {"name", form.key}, {"value", value}});
+    } else if (form.kind == "me") chat.tell({{"op", "profile-name"}, {"value", value}});
+    else if (form.kind == "rename" || form.kind == "icon") sessionDo(form.key, form.kind, value);
+    else if (form.kind == "group-rename") {
+        for (auto it = manual.begin(); it != manual.end();) { // The order chosen by hand goes along.
+            const auto cut = it->first.find('\n');
+            if (it->first.substr(cut + 1) != "category:" + form.key) { ++it; continue; }
+            auto node = manual.extract(it++);
+            node.key() = node.key().substr(0, cut + 1) + "category:" + value;
+            manual.insert(std::move(node));
+        }
+        savePrefs();
+        chat.request({{"op", "group"}, {"action", "rename"}, {"name", form.key}, {"value", value}});
+    }
     else if (form.kind == "group-new") chat.request({{"op", "group"}, {"action", "create"}, {"value", value}, {"move", form.key}});
     else if (form.kind == "defaults") chat.request({{"op", "group"}, {"action", "defaults"}, {"name", form.key}, {"value", value}, {"worktree", form.toggle}});
     closeOverlays();
@@ -388,9 +399,13 @@ std::vector<Entry> chatEntries(const Conversations::Session &row, const string &
     return {};
 }
 std::vector<Entry> groupEntries(const string &) {
+    const Entry sort{"group-sort", "Sort by recent again", "sort"};
+    const bool sorted = manual.contains(manualKey(menuSection));
+    if (!menuSection.starts_with("category:")) return {sort};
     std::vector<Entry> v{{"defaults", "New session defaults", "settings"}, {"group-rename", "Rename group", "edit"}, {"group-new", "New group", "folder"}, {"group-archive", "Archive all", "archive"}, {"group-delete", "Delete group", "trash"}};
     v[3].danger = v[4].danger = v[3].rule = true;
     v[3].can = std::any_of(chat.rows.begin(), chat.rows.end(), [&](auto &row) { return row.section == menuSection && listed(row) && row.state == "active"; });
+    if (sorted) v.insert(v.begin() + 3, sort);
     return v;
 }
 void sessionMenu() { // Submenus open beside their entry, like a tree
@@ -512,6 +527,7 @@ void runMenu(const string &id) {
         return;
     }
     const string name = category(section);
+    if (id == "group-sort") return closeOverlays(), manual.erase(manualKey(section)), savePrefs();
     if (id == "group-rename") return openForm({.kind = "group-rename", .key = name, .title = "Rename group", .fields = {{"Name", name, "Group name"}}});
     if (id == "group-new") return openForm({.kind = "group-new", .title = "New group", .submit = "Create", .fields = {{"Name", "", "Group name"}}});
     if (id == "group-delete") return askDelete(false);
@@ -556,7 +572,9 @@ void peopleEvent(const Json_t &e) {
             chat.faces["agent:" + a["id"].get<string>()] = a.at("face");
         }
         chat.me = e.at("me").value("id", string{});
-        chat.faces["me"] = e["me"].value("face", string{});
+        mine.theirName = e["me"].value("theirName", string{});
+        chat.faces["theirs"] = mine.theirPhoto = e["me"].value("theirFace", string{});
+        chat.faces["me"] = mine.photo.empty() ? e["me"].value("face", string{}) : mine.photo;
         chat.origin = e.value("origin", string{});
         if (std::none_of(chat.agents.begin(), chat.agents.end(), [&](auto &a) { return a.id == chat.agent; })) chat.agent = e.at("main");
     } else if (type == "clip") copyText(e.at("text"), "Conversation copied as Markdown");

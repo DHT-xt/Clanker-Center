@@ -12,7 +12,8 @@ import {promisify} from 'node:util';
 import {appHost, previewBackend, programKind} from './app.mjs';
 import {ankiHost} from './anki.mjs';
 import {pageHost} from './page.mjs';
-import {rosterHost} from './roster.mjs';
+import {profileHost} from './profile.mjs';
+import {rosterHost, sectionOrder} from './roster.mjs';
 import {usageHost} from './usage.mjs';
 import {makeModelPatch, modelControls} from './chat-models.mjs';
 
@@ -59,6 +60,7 @@ export async function localClient(callbacks) {
   };
   const client = new GatewayClient({...options, ...callbacks});
   client.origin = `http://${host}`;
+  client.link = () => ({address: host, signin: auth.token ? 'token' : auth.password ? 'password' : ''}); // How, never the secret itself
   // Portraits of people sit behind the Gateway's own sign-in. Only this computer's Gateway ever receives it.
   client.picture = async path => {
     const target = new URL(path, client.origin), secret = auth.token ?? auth.password;
@@ -392,24 +394,9 @@ function sectionOf(s) {
 // Mirrors the Control UI sidebar: pins, then the saved section order. Groups missing from
 // that order go before its first built-in section. Empty groups remain visible.
 export function sections(rows, catalog = {}) {
-  const used = new Set(rows.map(r => r.section));
-  const names = (catalog.groups ?? []).toSorted((a, b) => a.position - b.position).map(g => `category:${g.name}`);
-  const extra = [...used].filter(id => id.startsWith('category:') && !names.includes(id)).sort();
-  const left = new Set([...names, ...extra]), builtin = ['ungrouped', 'groups', 'work'];
-  const order = [];
-  let at = -1;
-  for (const id of new Set(catalog.sectionOrder ?? [])) {
-    if (builtin.includes(id)) {
-      if (at < 0) at = order.length;
-      order.push(id);
-    } else if (left.delete(id))
-      order.push(id);
-  }
-  order.splice(at < 0 ? order.length : at, 0, ...left);
-  builtin.forEach((id, i) => {
-    if (!order.includes(id)) order.splice(i ? order.indexOf(builtin[i - 1]) + 1 : order.length, 0, id);
-  });
-  return ['pinned', ...order].filter(id => id.startsWith('category:') || used.has(id))
+  const used = new Set(rows.map(r => r.section)), extra = [...used].filter(id => id.startsWith('category:')).sort();
+  // "Other" is always there, so a chat can be dropped back into it.
+  return ['pinned', ...sectionOrder(catalog, extra)].filter(id => id.startsWith('category:') || id === 'ungrouped' || used.has(id))
       .map(id => ({id, title: labels[id] ?? id.slice(9)}));
 }
 export function bridge(client, emit, files = {}) {
@@ -420,7 +407,7 @@ export function bridge(client, emit, files = {}) {
       const text = JSON.stringify(m);
       if (lastOut.get(m.type) === text) return;
       lastOut.set(m.type, text);
-    } else if (!/^(page-|anki-|usage|media|model|doc|saved|speech)/.test(m.type))
+    } else if (!/^(page-|anki-|usage|profile|connections|media|model|doc|saved|speech)/.test(m.type))
       lastOut.clear();
     emit(m);
   }
@@ -704,7 +691,9 @@ export function bridge(client, emit, files = {}) {
   const error = (op, key, code) => out({type: 'error', op, key, code});
   const call = (method, params, timeoutMs) => client.request(method, params, timeoutMs ? {timeoutMs} : undefined);
   let archive = false; // Whether the list also carries archived conversations
-  const cast = rosterHost({call, out, dir: files.dir ?? '', picture: p => client.picture(p), admin: (m, p) => client.admin(m, p), origin: () => client.origin?.() ?? ''});
+  let hello = {};
+  const own = profileHost({call, out, picture: p => client.picture(p), online: () => online, link: () => ({...client.link?.(), hello}), changed: () => online ? cast.people(true).catch(() => {}) : undefined, ...files.private ? {folder: files.private} : {}});
+  const cast = rosterHost({mine: own.local, call, out, dir: files.dir ?? '', picture: p => client.picture(p), admin: (m, p) => client.admin(m, p), origin: () => client.origin?.() ?? ''});
   const usage = usageHost(call, out, () => files.downloads(), cast.names);
   async function list(subscribe = false) {
     const rev = ++version;
@@ -1094,6 +1083,10 @@ export function bridge(client, emit, files = {}) {
       await files.anki?.(out).command(m).catch(() => {});
       return;
     }
+    if (op.startsWith('profile') || op === 'connections') { // The person's own data works without OpenClaw too.
+      await own.command(m);
+      return;
+    }
     if (op.startsWith('usage')) {
       if (online) await usage(m);
       return;
@@ -1373,6 +1366,7 @@ export function bridge(client, emit, files = {}) {
   const callbacks = {
     onHelloOk: async h => {
       online = true;
+      hello = {server: h.server, auth: {scopes: h.auth?.scopes}}; // Nothing secret from the greeting is kept.
       writable = h.auth?.scopes?.includes('operator.write') ?? false;
       approver = h.auth?.scopes?.includes('operator.approvals') ?? false;
       talker = h.auth?.scopes?.includes('operator.talk') ?? false;
@@ -1383,6 +1377,7 @@ export function bridge(client, emit, files = {}) {
       questions().catch(() => {});
       try {
         await list(true);
+        own.flush().catch(() => {});
         if (selected && catalog.has(selected)) await select(selected);
       } catch {
         error('connect', '', 'list');
@@ -1539,7 +1534,7 @@ export async function main(connect = localClient) {
     process.exit(0);
   });
   process.stdout.on('error', () => process.exit(0));
-  const api = bridge({request: (...args) => client.request(...args), picture: p => client.picture(p), admin: (m, p) => client.admin(m, p), origin: () => client.origin}, out, files);
+  const api = bridge({request: (...args) => client.request(...args), picture: p => client.picture(p), admin: (m, p) => client.admin(m, p), origin: () => client.origin, link: () => client.link()}, out, files);
   client = await connect(api.callbacks);
   lines.on('line', line => {
     try {

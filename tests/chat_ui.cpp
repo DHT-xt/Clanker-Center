@@ -252,7 +252,7 @@ int main(int argc, char **argv) {
         // Editing text must not lose attachments.
         chat.draft().text = "abc";
         chat.draft().caret = 3;
-        chat.selectAll = true;
+        chat.draft().all();
         SDL_Event key{};
         key.type = SDL_EVENT_KEY_DOWN;
         key.key.key = SDLK_BACKSPACE;

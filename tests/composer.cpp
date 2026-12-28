@@ -115,17 +115,68 @@ int main(int argc, char **argv) {
     draw();
     assert(view->editorScroll < view->editorScrollMax && chat.scroll == 0);
     // One long paragraph wraps without line breaks; moving up and down walks its lines, one at a time.
-    chat.selectAll = true;
+    chat.draft().all();
     string word(900, 'm');
     view->editDraft(word);
     draw();
     const int lines = view->editing.size();
     assert(lines > 3);
     for (int i = 1; i < lines; ++i) key(SDLK_UP), assert(view->caretLine() == lines - 1 - i);
-    chat.selectAll = true;
+    chat.draft().all();
     key(SDLK_BACKSPACE), key(SDLK_UP), key(SDLK_DOWN);
     draw();
     assert(view->editorBox.h == 80 && d.text.empty());
+
+    // Selecting with the mouse: any part, words, paragraphs, further than what is in view; keys extend it.
+    const auto place = [&](size_t at) { // Where a byte of the text is on the screen
+        int l = 0;
+        while (l + 1 < int(view->editing.size()) && view->editing[l + 1].start <= at) ++l;
+        return std::pair{view->editorBox.x + 15 + view->measure(d.text.substr(view->editing[l].start, at - view->editing[l].start), 15) + 1.f, view->editorBox.y + 9 + l * 21 - view->editorScroll + 10.f};
+    };
+    auto drag = [&](size_t from, size_t to) {
+        const auto [x0, y0] = place(from);
+        const auto [x1, y1] = place(to);
+        mouse(SDL_EVENT_MOUSE_MOTION, x0, y0), mouse(SDL_EVENT_MOUSE_BUTTON_DOWN, x0, y0), mouse(SDL_EVENT_MOUSE_MOTION, x1, y1), mouse(SDL_EVENT_MOUSE_BUTTON_UP, x1, y1);
+        draw();
+    };
+    auto part = [&] { const auto [a, b] = d.chosen(); return d.text.substr(a, b - a); };
+    auto type = [&](const char *text) { SDL_Event e{}; e.type = SDL_EVENT_TEXT_INPUT, e.text.text = text, view->event(e); };
+    auto press = [&](SDL_Keycode code, SDL_Keymod mod) { SDL_Event e{}; e.type = SDL_EVENT_KEY_DOWN, e.key.key = code, e.key.mod = mod, view->event(e); };
+    view->editDraft("Olá mundo, quero selecionar\nsó uma parte deste texto\ne mais nada");
+    draw();
+    drag(d.text.find("quero"), d.text.find("quero") + 5);
+    assert(part() == "quero" && chat.focused);
+    draw("prompt-selection");
+    drag(d.text.find("parte") + 5, d.text.find("mundo")); // Backwards, over two lines
+    assert(part() == "mundo, quero selecionar\nsó uma parte");
+    type("X");
+    assert(d.text == "Olá X deste texto\ne mais nada" && !d.selected());
+    const auto [wx, wy] = place(d.text.find("texto") + 2);
+    for (int clicks : {2, 3}) {
+        SDL_Event e{};
+        e.type = SDL_EVENT_MOUSE_BUTTON_DOWN, e.button.button = SDL_BUTTON_LEFT, e.button.clicks = clicks, e.button.x = wx, e.button.y = wy, view->event(e);
+        e.type = SDL_EVENT_MOUSE_BUTTON_UP, view->event(e);
+        assert(part() == (clicks == 2 ? "texto" : "Olá X deste texto"));
+    }
+    key(SDLK_BACKSPACE);
+    assert(d.text == "\ne mais nada" && d.caret == 0);
+    press(SDLK_RIGHT, SDL_KMOD_SHIFT), press(SDLK_RIGHT, SDL_KMOD_SHIFT | SDL_KMOD_CTRL);
+    assert(part() == "\ne ");
+    key(SDLK_LEFT);
+    assert(!d.selected() && d.caret == 0);
+    press(SDLK_A, SDL_KMOD_CTRL), type("é");
+    assert(d.text == "é" && d.caret == 2);
+    d.all(), key(SDLK_DELETE);
+    for (int i = 0; i < 40; ++i) view->editDraft("line " + to_string(i) + "\n");
+    draw();
+    const auto [lx, ly] = place(d.text.size());
+    mouse(SDL_EVENT_MOUSE_BUTTON_DOWN, lx, ly), mouse(SDL_EVENT_MOUSE_MOTION, lx, view->editorBox.y - 30);
+    for (int i = 0; i < 400 && view->editorScroll; ++i) draw();
+    mouse(SDL_EVENT_MOUSE_MOTION, view->editorBox.x + 10, view->editorBox.y - 30);
+    mouse(SDL_EVENT_MOUSE_BUTTON_UP, view->editorBox.x + 10, view->editorBox.y - 30);
+    assert(!view->editorScroll && d.chosen().first == 0 && part() == d.text);
+    key(SDLK_BACKSPACE), draw();
+    assert(d.text.empty());
 
     // Unread: other chats keep the ball, the one on the screen is read at once, but only while someone looks.
     list({0, 1, 4}, 2);

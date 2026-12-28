@@ -32,6 +32,11 @@ void loadPrefs() {
     if (get("places", 1) < 2 && ankiSpot >= 2) ++ankiSpot; // Usage came in between
     treeShown = learningOpen;
     chat.agent = get("agent", string{"main"});
+    if (const auto it = prefs.find("order"); it != prefs.end() && it->is_object())
+        for (auto &[key, list] : it->items())
+            if (list.is_array())
+                for (auto &v : list)
+                    if (v.is_string()) manual[key].push_back(v);
     study.chat = get("studyChat", string{});
     study.assistant = get("assistant", true);
     study.light = get("lightCards", false);
@@ -43,6 +48,7 @@ void savePrefs() {
     prefs["ankiPlace"] = ankiSpot;
     prefs["places"] = 2;
     prefs["agent"] = chat.agent;
+    prefs["order"] = manual;
     prefs["studyChat"] = study.chat;
     prefs["assistant"] = study.assistant;
     prefs["lightCards"] = study.light;

@@ -8,7 +8,26 @@ const text = v => typeof v === 'string' ? v : '';
 const colors = ['red', 'blue', 'green', 'yellow', 'purple', 'orange', 'pink', 'cyan'];
 const words = m => typeof m.content === 'string' ? m.content : (m.content ?? []).filter(p => p?.type === 'text').map(p => p.text).join('\n');
 
-export function rosterHost({call, out, dir, picture, admin, origin = () => ''}) {
+const builtin = ['ungrouped', 'groups', 'work'];
+// Every section in its saved order. Groups missing from that order go before its first built-in section.
+export function sectionOrder(catalog = {}, extra = [], others = false) {
+  const names = (catalog.groups ?? []).toSorted((a, b) => a.position - b.position).map(g => `category:${g.name}`);
+  const left = new Set([...names, ...extra.filter(id => !names.includes(id))]), order = [];
+  let at = -1;
+  for (const id of new Set(catalog.sectionOrder ?? [])) {
+    if (builtin.includes(id)) {
+      if (at < 0) at = order.length;
+      order.push(id);
+    } else if (left.delete(id) || others && id !== 'pinned' && !id.startsWith('category:'))
+      order.push(id);
+  }
+  order.splice(at < 0 ? order.length : at, 0, ...left);
+  builtin.forEach((id, i) => {
+    if (!order.includes(id)) order.splice(i ? order.indexOf(builtin[i - 1]) + 1 : order.length, 0, id);
+  });
+  return order;
+}
+export function rosterHost({call, out, dir, picture, admin, origin = () => '', mine = () => ({})}) {
   const put = new Map(); // Archived here: key -> session id, so undo restores exactly that one
   let agents = [], me = {id: '', name: 'You'}, main = 'main', at = 0, saved = new Map();
   // Portraits become files for the window; it never sees credentials.
@@ -34,7 +53,11 @@ export function rosterHost({call, out, dir, picture, admin, origin = () => ''}) 
     main = text(list.defaultId) || 'main';
     agents = await Promise.all((list.agents ?? []).map(async a => ({id: a.id, name: text(a.identity?.name) || text(a.name) || a.id, emoji: text(a.identity?.emoji), face: await portrait('agent:' + a.id, text(a.identity?.avatarUrl) || text(a.identity?.avatar))})));
     const p = self?.profile;
-    if (p) me = {id: p.id, name: text(p.displayName) || 'You', face: p.hasAvatar ? await portrait('me', `/api/users/${encodeURIComponent(p.id)}/avatar?v=${p.updatedAt ?? 0}`) : ''};
+    if (p) {
+      const face = p.hasAvatar ? await portrait('me', `/api/users/${encodeURIComponent(p.id)}/avatar?v=${p.updatedAt ?? 0}`) : '', own = mine();
+      // What was chosen in this app comes first; what OpenClaw has is shown on the profile page.
+      me = {id: p.id, name: own.name || text(p.displayName) || 'You', face: own.photo || face, theirName: text(p.displayName), theirFace: face};
+    }
     out({type: 'people', agents, me, main, origin: origin()});
   }
   async function markdown(key) {
@@ -84,6 +107,16 @@ export function rosterHost({call, out, dir, picture, admin, origin = () => ''}) 
     switch (m.action) {
       case 'create': return call('sessions.groups.create', {name: to});
       case 'rename': return call('sessions.groups.rename', {name, to});
+      case 'order': { // The Gateway keeps one order for everyone; every group goes back in, only one of them moves.
+        const catalog = await call('sessions.groups.list', {}), id = text(m.name), before = text(m.before);
+        const order = sectionOrder(catalog, id.startsWith('category:') ? [id] : [], true).filter(x => x !== id);
+        if (!id.startsWith('category:') && !builtin.includes(id)) throw Error('section');
+        const at = before ? order.indexOf(before) : order.length;
+        order.splice(at < 0 ? order.length : at, 0, id);
+        const names = order.filter(x => x.startsWith('category:')).map(x => x.slice(9));
+        if ((catalog.groups ?? []).some(g => !names.includes(g.name))) throw Error('groups');
+        return call('sessions.groups.put', {names, sectionOrder: order});
+      }
       case 'defaults': return call('sessions.groups.update', {name, cwd: to || null, worktree: !!m.worktree});
       case 'archive': {
         const targets = rows.filter(r => (m.keys ?? []).includes(r.key) && !r.active && !/:main$/.test(r.key)).slice(0, 100).map(r => ({key: r.key, expectedSessionId: r.id}));

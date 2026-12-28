@@ -1,3 +1,5 @@
+# The person's own data and anything needed for a connection. It exists on this computer only.
+/private/
 # Build output and generated captures
 /build/
 /build-native/
