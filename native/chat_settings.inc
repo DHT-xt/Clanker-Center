@@ -1,9 +1,10 @@
 // Session-level model controls. Settings are persisted by the Gateway, not in a local shadow copy.
-void openModelPicker() {
+void openModelPicker(int tab = 0) {
     if (!chat.mayConfigureModel()) return;
     closeOverlays();
     chatModelMenu = true;
-    modelTab = modelScroll = 0;
+    modelTab = tab;
+    modelScroll = 0;
     modelQuery.clear();
     chat.loadModelSettings();
 }
@@ -12,20 +13,48 @@ static string modelSettingLabel(string value) {
     if (value == "Xhigh") return "Extra high";
     return value;
 }
-// The model and effort of this conversation, written like the hints beside it. Returns where the next word starts.
+// Model, effort and, only when the model offers one, speed: each a word that opens its own page of the picker.
+// Returns where the next word starts.
 int modelWord(int x, int cy, int room) {
-    const auto &data = chat.modelSettings.data;
-    string effort = data.is_object() ? data.value("thinking", string{}) : "";
-    if (effort.empty() && data.is_object()) effort = data.value("thinkingDefault", string{});
-    const string label = fit((chat.model.empty() ? "Model" : chat.model) + (effort.empty() ? "" : " · " + modelSettingLabel(effort)), room, 12);
-    const bool may = chat.mayConfigureModel();
-    const int w = measure(label, 12);
-    chatModelAnchor = {x - 6, cy - 11, w + (may ? 27 : 12), 22};
-    const bool hot = may && hit(chatModelAnchor, ChatModelSettings);
-    const Color color = hot || chatModelMenu ? fg : dim;
-    text(label, x, cy, 12, color);
-    if (may) text("▾", x + w + 6, cy, 12, color);
-    return x + w + (may ? 27 : 12);
+    const auto &state = chat.modelSettings;
+    const bool known = state.data.is_object(), may = chat.mayConfigureModel();
+    auto saved = [&](const char *key) { return known ? state.data.value(key, string{}) : string{}; };
+    string effort = saved("thinking"), speed;
+    if (effort.empty()) effort = saved("thinkingDefault");
+    if (known && state.data.value("speed", false)) {
+        speed = saved("fast");
+        if (speed.empty()) speed = saved("effectiveFast");
+        if (speed.empty()) speed = "standard";
+    }
+    std::vector<std::tuple<string, int, int>> words{{chat.model.empty() ? "Model" : chat.model, ChatModelSettings, 0}};
+    const bool speaking = chat.dictation != Conversations::Quiet; // Its own words need the room.
+    if (!effort.empty() && !speaking) words.push_back({modelSettingLabel(effort), ChatEffortWord, 1});
+    if (!speed.empty() && !speaking) words.push_back({modelSettingLabel(speed), ChatSpeedWord, 2});
+    int rest = 0;
+    for (size_t i = 1; i < words.size(); ++i) rest += measure(std::get<0>(words[i]), 12) + 21;
+    std::get<0>(words[0]) = fit(std::get<0>(words[0]), std::max(50, room - rest - 20), 12);
+    chatModelAnchor = {x - 6, cy - 11, 0, 22};
+    for (size_t i = 0; i < words.size(); ++i) {
+        const auto &[label, action, tab] = words[i];
+        if (i) text("·", x + 3, cy, 12, dim, 0, 2), x += 13;
+        const int w = measure(label, 12);
+        const bool hot = may && hit({x - 5, cy - 11, w + 10, 22}, action), open = chatModelMenu && modelTab == tab;
+        text(label, x, cy, 12, hot || open ? fg : dim);
+        if (hot) rect({x, cy + 8, w, 1}, ice, 0, 150);
+        x += w + 7;
+    }
+    chatModelAnchor.w = x - chatModelAnchor.x;
+    return x + 12;
+}
+// The words above need the settings without opening the picker, and again when the model changes elsewhere.
+string modelAskedFor;
+void pollModel() {
+    if (!chat.mayConfigureModel() || chat.waiting() || chat.modelSettings.loading || chat.modelSettings.saving) return;
+    const string now = chat.key + '\n' + chat.sessionId + '\n' + chat.model;
+    if (now == modelAskedFor) return;
+    const bool answered = chat.modelSettings.data.is_object() && chat.modelSettings.data.value("sessionId", string{}) == chat.sessionId && chat.modelSettings.data.value("label", string{}) == chat.model;
+    modelAskedFor = now;
+    if (!answered) chat.loadModelSettings();
 }
 void chatSettingsMenu() {
     if (!chat.mayConfigureModel()) return closeOverlays();
@@ -153,7 +182,10 @@ bool chatSettingsInput(SDL_Event &e) {
     return true;
 }
 bool chatSettingsAction(int action) {
-    if (action == ChatModelSettings) { openModelPicker(); return true; }
+    if (action == ChatModelSettings || action == ChatEffortWord || action == ChatSpeedWord) {
+        openModelPicker(action == ChatEffortWord ? 1 : action == ChatSpeedWord ? 2 : 0);
+        return true;
+    }
     if (!chatModelMenu) return false;
     if (action >= ChatModelsTab && action < ChatModelsTab + 3) {
         modelTab = action - ChatModelsTab; modelScroll = 0; return true;

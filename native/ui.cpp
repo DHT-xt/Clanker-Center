@@ -512,6 +512,8 @@ class Native : public UI {
             conversations(x, w);
         else if (s.live && s.page == AnkiPage)
             studyPage(x, w);
+        else if (s.live && s.page == UsagePage)
+            usagePage(x, w);
         else if (s.page)
             list(s.page, {x, 90, w, 70 + 74 * (int)items[s.page].size()}, true);
         else
@@ -543,7 +545,7 @@ class Native : public UI {
             SDL_SetCursor(cur);
     }
     void event(SDL_Event &e) override {
-        if (pictureInput(e) || navInput(e) || questionInput(e) || studyInput(e) || selectionInput(e) || panelInput(e) || modelInput(e) || chatInput(e)) return;
+        if (pictureInput(e) || navInput(e) || questionInput(e) || studyInput(e) || usageInput(e) || selectionInput(e) || panelInput(e) || modelInput(e) || chatInput(e)) return;
         if (e.type == SDL_EVENT_WINDOW_MOUSE_LEAVE) {
             mx = my = -1;
             pressed = 0;

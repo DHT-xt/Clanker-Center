@@ -28,7 +28,8 @@ void loadPrefs() {
         }
     };
     learningOpen = get("learningOpen", false);
-    ankiSpot = std::clamp(get("ankiPlace", -1), -1, 4);
+    ankiSpot = std::clamp(get("ankiPlace", -1), -1, 5);
+    if (get("places", 1) < 2 && ankiSpot >= 2) ++ankiSpot; // Usage came in between
     treeShown = learningOpen;
     study.chat = get("studyChat", string{});
     study.assistant = get("assistant", true);
@@ -39,6 +40,7 @@ void savePrefs() {
     if (s.folder.empty() || !prefs.is_object()) return;
     prefs["learningOpen"] = learningOpen;
     prefs["ankiPlace"] = ankiSpot;
+    prefs["places"] = 2;
     prefs["studyChat"] = study.chat;
     prefs["assistant"] = study.assistant;
     prefs["lightCards"] = study.light;
@@ -68,7 +70,8 @@ void branch(int x, int top, int bottom, int to, bool last) { // The line that ti
     rect({x, top, 1, bottom - top + 1}, ice, 0, 90);
     rect({x, bottom, to - x, 1}, ice, 0, 90);
 }
-int navIcon(const NavRow &row) const { return row.page; }
+int navPitch = 42; // Height of one row
+static bool workspaceRow(const NavRow &row) { return !row.child && (row.page < 4 || row.page == UsagePage); }
 void navLabel(const NavRow &row, Box b, bool strong) {
     const int cy = b.y + b.h / 2, size = row.child ? 17 : 20;
     icon(icons[row.page], s.compact ? b.x + (b.w - size) / 2 : b.x + 13, cy - size / 2, size, strong ? fg : dim);
@@ -83,12 +86,16 @@ void sidebarPages() {
         else easing = true;
     }
     navRows.clear();
-    std::vector<int> pages{0, 1, 2, 3};
-    if (s.live && ankiSpot >= 0) pages.insert(pages.begin() + std::min(ankiSpot, 4), AnkiPage);
+    std::vector<int> pages = s.live ? std::vector<int>{0, 1, UsagePage, 2, 3} : std::vector<int>{0, 1, 2, 3};
+    if (s.live && ankiSpot >= 0) pages.insert(pages.begin() + std::min(ankiSpot, 5), AnkiPage);
+    // Every row fits above the daily progress, also in the smallest window.
+    const int room = s.h - 262 - 105 - 44 - 36, rows = int(pages.size()) + 3;
+    navPitch = s.compact ? 42 : std::clamp(room / rows, 33, 42);
+    const int tall = navPitch - 2;
     int y = 105, treeTop = 0;
     for (int p : pages) {
-        navRows.push_back({p == 2 && s.live ? NavLearning : Page + p, p, {left, y, wide, 40}});
-        y += 42;
+        navRows.push_back({p == 2 && s.live ? NavLearning : Page + p, p, {left, y, wide, tall}});
+        y += navPitch;
         if (p == 2 && s.live) {
             treeTop = y;
             if (treeShown > .02f && ankiSpot < 0) navRows.push_back({Page + AnkiPage, AnkiPage, {s.compact ? left + 3 : left + 26, y - 2, s.compact ? 38 : wide - 26, 34}, true});
@@ -100,7 +107,7 @@ void sidebarPages() {
         text("WORKSPACE", 39, 92, 10, ice, true);
         text("CREATE", 39, create - 13, 10, ice, true);
     }
-    for (int p = 4; p < 7; ++p) navRows.push_back({Page + p, p, {left, create + (p - 4) * 42, wide, 40}});
+    for (int p = 4; p < 7; ++p) navRows.push_back({Page + p, p, {left, create + (p - 4) * navPitch, wide, tall}});
     for (const auto &row : navRows) {
         const Box b = row.box;
         if (row.child) { // Slides out from under its folder
@@ -149,9 +156,9 @@ void navGhost() { // The dragged application, above everything else
         const int left = s.compact ? 22 : 28, wide = s.compact ? 44 : s.side() - 30;
         int seen = 0, y = 105;
         for (auto &row : navRows)
-            if (!row.child && row.page != AnkiPage && row.page < 4) {
+            if (workspaceRow(row)) {
                 if (seen++ == navDrop) break;
-                y = row.box.y + 42 + (row.page == 2 ? int(std::lround(36 * treeShown)) : 0);
+                y = row.box.y + navPitch + (row.page == 2 ? int(std::lround(36 * treeShown)) : 0);
             }
         rect({left + 4, y - 3, wide - 8, 3}, ascii() ? fg : ice, 1);
     }
@@ -184,10 +191,10 @@ bool navInput(SDL_Event &e) {
         if (mx > s.side() + 60) return true; // Let go outside to leave it where it was.
         int place = 0;
         for (auto &row : navRows) {
-            if (row.child || row.page >= 4) continue;
-            const float part = (my - row.box.y) / 42.f;
+            if (!workspaceRow(row)) continue;
+            const float part = (my - row.box.y) / float(navPitch);
             const int tail = row.page == 2 ? int(std::lround(36 * treeShown)) : 0;
-            if (row.page == 2 && part > .25f && my < row.box.y + (tail ? 42 + tail : 32)) {
+            if (row.page == 2 && part > .25f && my < row.box.y + (tail ? navPitch + tail : navPitch * 3 / 4)) {
                 navDrop = -1;
                 return true;
             }

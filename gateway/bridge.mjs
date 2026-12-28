@@ -12,6 +12,7 @@ import {promisify} from 'node:util';
 import {appHost, previewBackend, programKind} from './app.mjs';
 import {ankiHost} from './anki.mjs';
 import {pageHost} from './page.mjs';
+import {usageHost} from './usage.mjs';
 import {makeModelPatch, modelControls} from './chat-models.mjs';
 
 export async function localClient(callbacks) {
@@ -399,7 +400,7 @@ export function bridge(client, emit, files = {}) {
       const text = JSON.stringify(m);
       if (lastOut.get(m.type) === text) return;
       lastOut.set(m.type, text);
-    } else if (!/^(page-|anki-|media|model|doc|saved|speech)/.test(m.type))
+    } else if (!/^(page-|anki-|usage|media|model|doc|saved|speech)/.test(m.type))
       lastOut.clear();
     emit(m);
   }
@@ -682,6 +683,7 @@ export function bridge(client, emit, files = {}) {
   const ownRuns = new Map();
   const error = (op, key, code) => out({type: 'error', op, key, code});
   const call = (method, params, timeoutMs) => client.request(method, params, timeoutMs ? {timeoutMs} : undefined);
+  const usage = usageHost(call, out, () => files.downloads());
   async function list(subscribe = false) {
     const rev = ++version;
     const [data, saved] = await Promise.all([
@@ -1056,6 +1058,10 @@ export function bridge(client, emit, files = {}) {
     const key = string(m.key), op = m.op;
     if (op.startsWith('anki-')) {
       await files.anki?.(out).command(m).catch(() => {});
+      return;
+    }
+    if (op.startsWith('usage')) {
+      if (online) await usage(m);
       return;
     }
     if (op.startsWith('page-')) {

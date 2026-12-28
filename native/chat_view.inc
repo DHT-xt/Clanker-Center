@@ -50,6 +50,8 @@ enum {
     StudyExamples,
     StudyTrick,
     StudyPractice,
+    ChatEffortWord,
+    ChatSpeedWord,
     ChatPeekMove, // A picture over the whole window
     ChatPeekIn,
     ChatPeekOut,
@@ -85,7 +87,8 @@ enum {
     AskLink,
     AskPick = 14810,
     SearchFrame = 14999,
-    SearchPick = 15000
+    SearchPick = 15000,
+    UsageItem = 16000 // Up to 16899
 };
 std::vector<string> hitKeys, hitLinks, hitMedia, hitFiles, hitDecisions, hitModels, hitTools, hitSpeech, hitSteps, hitFilesTouched, hitActivity, hitPreview, hitSave, menuGroups;
 string menuKey; // Conversation whose group menu is open.
@@ -98,6 +101,7 @@ std::vector<string> modelPickerHits;
 // Stable identity for a dynamic target. Updates can reorder rows between press and release.
 string target(int a) const {
     auto at = [](auto &list, int i) { return i < int(list.size()) ? list[i] : string{}; };
+    if (a >= UsageItem) return at(hitUsage, a - UsageItem);
     if (a >= SearchPick) return a - SearchPick < int(found.size()) ? found[a - SearchPick].key() : string{};
     if (a == SearchFrame) return {};
     if (a >= ChatModelChoice && a < ChatModelChoice + 40) return at(modelPickerHits, a - ChatModelChoice);
@@ -347,6 +351,7 @@ void recent(Box b) {
 #include "chat_settings.inc"
 #include "anki.inc"
 #include "questions.inc"
+#include "usage.inc"
 #include "viewer.inc"
 static int editorWidth(int w) { return w < 430 ? w - 98 : w - 148; }
 // How much taller than three lines the message box is. It grows with the text, then scrolls.
@@ -445,17 +450,11 @@ void compose(Box b, int grown) {
                     : chat.active                  ? "OpenClaw is working…"
                     : !chat.write || (chat.disabled && !chat.waiting()) ? "Read only"
                                                    : "";
-    // One quiet line of words: the model first, so it never moves, then the hints or the current status.
+    // One quiet line of words: model, effort and speed first, so they never move, then what is going on.
     const int cy = base + 100, right = b.x + b.w - (slim ? 0 : autoReadToggle(b.x + b.w, cy) + 14);
-    left = modelWord(left, cy, std::min(240, (right - left) / 2));
-    // Labels can hide a link's destination, so show the real address before it is opened.
     const bool link = !hoverLink.empty();
-    if (status.empty()) // Whole hints only: one that does not fit is left out.
-        for (string hint : {"Enter to send", "Shift + Enter for a new line", "Drop or paste files"}) {
-            string next = status + (status.empty() ? "" : "   /   ") + hint;
-            if (measure("/   " + next, 12) > right - left) break;
-            status = next;
-        }
+    left = modelWord(left, cy, link || !status.empty() ? std::max(150, (right - left) * 55 / 100) : right - left);
+    // Labels can hide a link's destination, so show the real address before it is opened.
     if (link || !status.empty()) text(fit("/   " + (link ? "Open  " + hoverLink : status), right - left, 12), left, cy, 12, link ? ice : chat.notice.empty() ? dim : accent);
 }
 void roster(int x, int l, int h) {
@@ -710,6 +709,7 @@ void activate(int a) {
         return;
     if (a == SearchFrame)
         return;
+    if (usageAction(a)) return;
     if (a >= SearchPick) {
         const auto chosen = found[a - SearchPick];
         return openFound(chosen);
@@ -773,6 +773,8 @@ bool poll() override {
         return false;
     bool change = chat.pump();
     pollStudy();
+    pollUsage();
+    pollModel();
     change |= pollCard();
     acknowledge();
     change |= pollFiles();

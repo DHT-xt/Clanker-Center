@@ -79,6 +79,7 @@ bool animated() const override {
         return true;
     if (s.live && s.page == AnkiPage && !s.modal && (study.state == Study::Opening || study.state == Study::Busy || (study.card && !cardTexture) || SDL_GetTicks() - cardMoved < 400))
         return true;
+    if (s.live && s.page == UsagePage && !s.modal && (use.loading || !use.data.is_object() || (!use.open.empty() && use.detail.is_null()))) return true;
     if (!s.live || s.modal || (s.page > 1 && !chatOn()))
         return false;
     if (s.page == 1 && pageShown() && SDL_GetTicks() - pageMoved < 700)

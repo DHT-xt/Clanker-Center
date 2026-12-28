@@ -519,6 +519,7 @@ struct Conversations {
         revision++;
         request({{"op", "select"}, {"key", key}});
     }
+    std::function<void(const Json &)> usage; // Reports for the Usage page
     std::function<void(const Json &)> study; // Everything about Anki goes to its page.
     void newChat(const Str &category = {}, const Str &title = {}) {
         if (online && write && pending.empty() && !creating) {
@@ -557,6 +558,10 @@ struct Conversations {
         auto type = e.value("type", Str{}), k = e.value("key", Str{});
         if (type.starts_with("anki-")) {
             if (study) study(e);
+            return;
+        }
+        if (type.starts_with("usage")) {
+            if (usage) usage(e);
             return;
         }
         if (type.starts_with("chat-model-")) {

@@ -9,10 +9,11 @@ const levels = value => array(value).map(v => typeof v === 'string' ? {id: v, la
 export function modelControls(description, inventory) {
   const session = description?.session ?? description?.row ?? {};
   const selected = ref(text(session.modelProvider || session.activeModelProvider), text(session.model || session.activeModel));
-  const all = array(inventory?.models).map(row => ({
+  const list = array(inventory?.models), all = list.map(row => ({
     id: ref(text(row.provider), text(row.id)), name: text(row.name) || text(row.id), provider: text(row.providerName) || text(row.provider),
     manual: row.manualSelectionAllowed !== false, available: row.available !== false, recommended: row.recommended === true,
-    effort: levels(row.thinkingLevels), speed: row.supportsFastMode === true,
+    effort: levels(row.thinkingLevels), // GPT models name their fast lane as a service tier; Claude models have a flag of their own.
+    speed: row.supportsFastMode === true || row.supportsFastMode !== false && array(row.serviceTiers).some(t => ['priority', 'fast'].includes(t)),
     ultrafast: array(row.serviceTiers).includes('ultrafast')
   })).filter(row => row.id);
   const row = all.find(row => row.id === selected);
@@ -20,7 +21,7 @@ export function modelControls(description, inventory) {
     sessionId: text(session.sessionId), selected, label: text(session.modelDisplayName) || row?.name || text(session.model),
     revision: text(session.sessionModelRevision), models: all.filter(row => row.manual || row.id === selected),
     effort: Array.isArray(session.thinkingLevels) ? levels(session.thinkingLevels) : row?.effort ?? [],
-    thinking: text(session.thinkingLevel), thinkingDefault: text(session.thinkingDefault),
+    thinking: text(session.thinkingLevel), thinkingDefault: text(session.thinkingDefault) || text(list.find(m => ref(text(m.provider), text(m.id)) === selected)?.thinkingDefault),
     fast: speed(session.fastMode), effectiveFast: speed(session.effectiveFastMode),
     speed: row?.speed === true, ultrafast: row?.speed === true && row.ultrafast === true
   };

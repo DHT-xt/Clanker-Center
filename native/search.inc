@@ -57,7 +57,7 @@ void lookUp() {
                 auto &row = chat.rows[i];
                 add({"chat", row.title, row.section.starts_with("category:") ? row.section.substr(9) : "", row.key});
             }
-    for (int p = 0; p < (s.live ? 8 : 7); ++p)
+    for (int p = 0; p < (s.live ? 9 : 7); ++p)
         if (!s.live || p != 2) add({"page", nav[p], p == 7 ? "Learning" : "", "", Page + p}); // Learning itself is only a folder.
     if (s.live)
         for (auto &f : chat.details.files)

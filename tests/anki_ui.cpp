@@ -91,10 +91,10 @@ int main(int argc, char **argv) {
     drag(700, 400);
     assert(view->ankiSpot == 1);
     draw("outside");
-    drag(90, 105 + 42 * 3 + 20);
+    drag(90, 105 + 42 * 4 + 20);
     assert(view->ankiSpot == -1 && view->learningOpen);
-    drag(90, 105 + 42 * 5 + 10);
-    assert(view->ankiSpot == 4);
+    drag(90, 105 + 42 * 6 + 10);
+    assert(view->ankiSpot == 5);
     { // Remembered by the next window.
         State other;
         other.live = true;
@@ -102,9 +102,9 @@ int main(int argc, char **argv) {
         Native again(r, other);
         again.chat.started = true;
         again.draw();
-        assert(again.ankiSpot == 4 && again.learningOpen);
+        assert(again.ankiSpot == 5 && again.learningOpen);
     }
-    drag(90, 105 + 42 * 2 + 20);
+    drag(90, 105 + 42 * 3 + 20);
     assert(view->ankiSpot == -1);
 
     // Select part of a reply.
