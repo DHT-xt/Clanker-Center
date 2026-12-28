@@ -85,10 +85,12 @@ struct Conversations {
     // Side panel: the agent's plan, files this conversation touched and one open document.
     struct Plan {
         Str text, state;
+        bool operator==(const Plan &) const = default;
     };
     struct Touched {
         Str id, name, path, view, kind, from;
         long long size = 0;
+        bool operator==(const Touched &) const = default;
     };
     struct Details {
         std::vector<Plan> steps;
@@ -123,13 +125,15 @@ struct Conversations {
         bool natural = false, reads = false, slow = false; // Keep a program's own size; no window yet.
         bool offline = false; // The page asked for something from the internet.
         Str id, name, path, view, text, error, link, frame, log, title;
+        Str backend = "xvfb", acceleratedIssue;
+        bool accelerated() const { return app && backend != "xvfb"; }
         bool live() const { return view == "html" || view == "app"; }
         std::vector<Part> parts;
         int turn = -1, revision = 0;
     } doc;
     int docW = 600, docH = 600;
     float docScale = 1;
-    void openDoc(const Str &id, const Str &name, bool source = false, bool net = false, bool natural = false, bool reads = false) {
+    void openDoc(const Str &id, const Str &name, bool source = false, bool net = false, bool natural = false, bool reads = false, const Str &backend = "xvfb") {
         if (!child)
             return;
         const bool again = doc.open && doc.id == id;
@@ -144,12 +148,14 @@ struct Conversations {
         next.html = again && doc.html;
         next.md = again && doc.md;
         next.app = again && doc.app;
+        next.backend = backend;
+        next.acceleratedIssue = again ? doc.acceleratedIssue : "";
         next.natural = natural;
         next.reads = reads;
         next.path = again ? doc.path : "";
         next.revision = doc.revision + 1;
         doc = std::move(next);
-        tell({{"op", "doc"}, {"id", id}, {"source", source}, {"net", net}, {"natural", natural}, {"reads", reads}, {"w", docW}, {"h", docH}, {"scale", docScale}});
+        tell({{"op", "doc"}, {"id", id}, {"source", source}, {"net", net}, {"natural", natural}, {"reads", reads}, {"mode", backend == "xvfb" ? "safe" : "accelerated"}, {"backend", backend}, {"w", docW}, {"h", docH}, {"scale", docScale}});
     }
     void closeDoc() {
         if (doc.open)
@@ -325,9 +331,29 @@ struct Conversations {
     }
     Draft &draft() { return drafts[key]; }
     bool editable() const { return !key.empty() && (!sessionId.empty() || syncing) && !disabled && pending.empty(); }
-    bool sendable() const { return online && write && editable() && !active && !sessionId.empty(); }
+    struct ModelSettings {
+        Json data;
+        Str hint;
+        bool loading = false, saving = false;
+    } modelSettings;
+    bool mayConfigureModel() const { return online && write && !key.empty() && !sessionId.empty() && !disabled && child; }
+    void loadModelSettings() {
+        if (!mayConfigureModel() || modelSettings.saving) return;
+        modelSettings.loading = true;
+        modelSettings.hint.clear();
+        request({{"op", "chat-model-options"}, {"key", key}, {"id", sessionId}});
+    }
+    void saveModelSetting(const Str &field, const Str &value) {
+        if (!mayConfigureModel() || modelSettings.loading || modelSettings.saving || !modelSettings.data.is_object()) return;
+        modelSettings.saving = true;
+        modelSettings.hint.clear();
+        request({{"op", "chat-model-update"}, {"key", key}, {"id", sessionId}, {"field", field},
+                 {"value", value.empty() ? Json(nullptr) : Json(value)}, {"revision", modelSettings.data.value("revision", Str{})}});
+    }
+    bool sendable() const { return online && write && editable() && !active && !modelSettings.saving && !sessionId.empty(); }
     void disconnected() {
         online = write = loading = creating = fetching = canStop = false;
+        modelSettings = {};
         if (!pending.empty())
             notice = "Delivery uncertain. Check history before resending.";
         pending.clear();
@@ -396,11 +422,13 @@ struct Conversations {
         notice.clear();
         request({{"op", "refresh"}});
     }
-    void open(const Str &target) {
-        if (!online || !pending.empty() || creating || !find(target))
+    void open(const Str &target, bool reconnect = false) {
+        if (!online || !pending.empty() || creating || !find(target) ||
+            (!reconnect && target == key && (loading || syncing || !sessionId.empty())))
             return;
         remember();
         key = reveal = target;
+        modelSettings = {};
         awaitRead = false;
         collapsed.erase(find(target)->section);
         since = 0;
@@ -477,6 +505,21 @@ struct Conversations {
     }
     void receive(const Json &e) {
         auto type = e.value("type", Str{}), k = e.value("key", Str{});
+        if (type.starts_with("chat-model-")) {
+            if (k != key) return;
+            if (type == "chat-model-options" && e.value("sessionId", Str{}) == sessionId) {
+                modelSettings.data = e;
+                modelSettings.loading = modelSettings.saving = false;
+                model = e.value("label", model);
+            } else if (type == "chat-model-saved") {
+                modelSettings.loading = true;
+            } else if (type == "chat-model-error" || type == "chat-model-save-error") {
+                modelSettings.loading = e.value("refreshing", false);
+                modelSettings.saving = false;
+                modelSettings.hint = e.value("message", Str{"Could not update model settings."});
+            }
+            return;
+        }
         if (type == "offline") {
             disconnected();
             notice = notice.empty() ? "Gateway offline. Retrying…" : notice;
@@ -503,7 +546,7 @@ struct Conversations {
             if (resume) {
                 resume = false;
                 if (find(key))
-                    open(key);
+                    open(key, true);
             }
             if (!key.empty() && !find(key)) {
                 disabled = true;
@@ -520,6 +563,8 @@ struct Conversations {
                 next.steps.push_back({v.at("text"), v.at("state")});
             for (auto &v : e.at("files"))
                 next.files.push_back({v.at("id"), v.at("name"), v.at("path"), v.at("view"), v.at("kind"), v.at("from"), v.at("size")});
+            if (details.ready && details.note == next.note && details.steps == next.steps && details.files == next.files)
+                return;
             next.ready = true;
             next.revision = details.revision + 1;
             details = std::move(next);
@@ -542,6 +587,10 @@ struct Conversations {
             doc.html = doc.view == "html" || e.value("html", false);
             doc.md = e.value("md", false);
             doc.app = doc.view == "app" || e.value("app", false);
+            if (doc.view == "app") {
+                doc.backend = e.value("backend", Str{"xvfb"});
+                doc.acceleratedIssue = e.value("acceleratedIssue", Str{});
+            }
             doc.parts = e.contains("parts") ? readParts(e["parts"]) : std::vector<Part>{};
             doc.revision++;
             return;
@@ -582,6 +631,8 @@ struct Conversations {
                             : why == "no-screen"  ? "Desktop previews need Xvfb. Run tools/get-xvfb.sh once."
                             : why == "no-sandbox" ? "Install bubblewrap to preview desktop programs."
                             : why == "no-viewer"  ? "The desktop viewer is missing. Build the app_view target."
+                            : why == "accelerated-unavailable" ? "Accelerated preview is unavailable."
+                            : why == "accelerated-failed" ? "The accelerated preview could not start. Try Safe or the other backend."
                             : why == "missing" && doc.view == "html" ? "Install Chromium to preview HTML."
                                                   : "The preview stopped. Reload to try again.";
             }

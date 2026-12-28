@@ -24,7 +24,7 @@ int panelWidth(int room) const {
 bool pageShown() const {
     return s.page == 1 && !s.modal && panelMode != 2 && panelDoc && chat.doc.open && chat.doc.live() && !chat.key.empty();
 }
-void showDoc(const string &id, const string &name, bool source = false, bool net = false, bool natural = false, bool reads = false) {
+void showDoc(const string &id, const string &name, bool source = false, bool net = false, bool natural = false, bool reads = false, const string &backend = "xvfb") {
     if (pageTexture)
         SDL_DestroyTexture(pageTexture);
     pageTexture = nullptr;
@@ -36,7 +36,7 @@ void showDoc(const string &id, const string &name, bool source = false, bool net
         panelMode = 0;
     sentW = sentH = 0;
     docMedia = {};
-    chat.openDoc(id, name, source, net, natural, reads);
+    chat.openDoc(id, name, source, net, natural, reads, backend);
 }
 bool roundTool(int x, int y, int action, const char *art, const char *hint, bool on = false, bool enabled = true) {
     Box b{x, y, 30, 30};
@@ -66,15 +66,17 @@ string fitEnd(const string &value, int width, int size) {
 }
 std::vector<const Conversations::Step *> recentSteps() const {
     std::vector<const Conversations::Step *> list;
-    std::set<string> seen;
+    std::map<string, size_t> seen;
     size_t from = 0;
     for (size_t i = 0; i < chat.messages.size(); ++i)
         if (chat.messages[i].user)
             from = i + 1;
     auto add = [&](auto &parts) {
-        for (auto &p : parts)
-            if (p.isStep && seen.insert(p.step.id).second)
-                list.push_back(&p.step);
+        for (auto &p : parts) if (p.isStep) {
+            auto [it, fresh] = seen.try_emplace(p.step.id, list.size());
+            if (fresh) list.push_back(&p.step);
+            else if (p.step.state != "running" || list[it->second]->state == "running") list[it->second] = &p.step;
+        }
     };
     for (size_t i = from; i < chat.messages.size(); ++i)
         add(chat.messages[i].parts);
@@ -421,11 +423,11 @@ void sidePanel(Box b) {
             roundTool(tx, ty, DocNet, "globe", d.net ? "Internet allowed for this page. Click to block" : "Allow internet for this page", d.net);
             tx -= 34;
         }
-        if (d.view == "app" && !d.path.empty()) {
+        if (d.view == "app" && !d.accelerated() && !d.path.empty()) {
             roundTool(tx, ty, DocReads, "folder", d.reads ? "It can read your files. Click to hide them" : "Let it read your files (never change them)", d.reads);
             tx -= 34;
         }
-        if (d.view == "app") {
+        if (d.view == "app" && !d.accelerated()) {
             roundTool(tx, ty, DocNatural, "window", d.natural ? "Its own size. Click to fill the panel" : "Fills the panel. Click for its own size", d.natural);
             tx -= 34;
         }
@@ -441,6 +443,27 @@ void sidePanel(Box b) {
         string where = d.path.empty() ? "Attachment" : folderOf(d.path);
         text(fitEnd(where, tx - b.x + 10, 12), b.x + 18, ty + 15, 12, dim);
         top += 38;
+        if (d.view == "app" && !d.path.empty()) {
+            int left = b.x + 14;
+            auto choice = [&](const char *label, int width, int action, bool on, const string &hint, bool enabled = true) {
+                Box t{left, top, width, 27};
+                const bool over = enabled && hit(t, action);
+                on ? surface(t, 12, Glass::Selected, over, pressed == action) : glow(t, 12, over, pressed == action);
+                text(label, t.x + t.w / 2, t.y + t.h / 2, 12, on || over ? fg : dim, 0, 2);
+                if (t.has(mx, my)) panelHint = hint;
+                left += width + 5;
+            };
+            const bool available = d.acceleratedIssue.empty();
+            choice("Safe", 48, DocModeSafe, !d.accelerated(), "Xvfb: no GPU or sound; switching restarts the app");
+            choice("Accelerated", 83, DocModeAccelerated, d.accelerated(), available ? "GPU and audio for trusted apps; switching restarts the app" : d.acceleratedIssue, available);
+            if (d.accelerated()) {
+                choice("Xwayland", 68, DocBackendX11, d.backend == "gamescope-x11", "Gamescope: X11 compatibility");
+                choice("Wayland", 63, DocBackendWayland, d.backend == "gamescope-wayland", "Gamescope: native Wayland");
+            } else {
+                text(available ? "Xvfb" : "GPU unavailable", left + 5, top + 13, 11, dim);
+            }
+            top += 33;
+        }
     }
     panelBody = {b.x + 6, top, b.w - 12, bottom - top};
     SDL_Rect clip{panelBody.x, panelBody.y, panelBody.w, panelBody.h};
@@ -511,7 +534,13 @@ bool panelAction(int a) {
     } else if (a == DocNet) {
         showDoc(d.id, d.name, false, !d.net);
     } else if (a == DocReload) {
-        showDoc(d.id, d.name, false, d.net, d.natural, d.reads);
+        showDoc(d.id, d.name, false, d.net, d.natural, d.reads, d.backend);
+    } else if (a >= DocModeSafe && a <= DocBackendWayland) {
+        if (d.view != "app" || d.path.empty()) return true;
+        const string next = a == DocModeSafe ? "xvfb" : a == DocBackendWayland ? "gamescope-wayland"
+            : a == DocModeAccelerated && d.accelerated() ? d.backend : "gamescope-x11";
+        if (next != d.backend && (next == "xvfb" || d.acceleratedIssue.empty()))
+            showDoc(d.id, d.name, false, false, false, false, next);
     } else if (a == DocNatural) {
         showDoc(d.id, d.name, false, false, !d.natural, d.reads);
     } else if (a == DocReads) {
@@ -563,6 +592,10 @@ void sendPage(Conversations::Json j) {
     pageMoved = SDL_GetTicks();
 }
 bool pageKey(const SDL_KeyboardEvent &k, bool down) {
+    if (chat.doc.accelerated()) {
+        if (!k.repeat) sendPage({{"kind", down ? "key" : "keyup"}, {"scan", int(k.scancode)}});
+        return true;
+    }
     struct Named {
         SDL_Keycode key;
         const char *name;

@@ -9,8 +9,9 @@ import {createInterface} from 'node:readline';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 import {execFile, execFileSync} from 'node:child_process';
 import {promisify} from 'node:util';
-import {appHost, programKind} from './app.mjs';
+import {appHost, previewBackend, programKind} from './app.mjs';
 import {pageHost} from './page.mjs';
+import {makeModelPatch, modelControls} from './chat-models.mjs';
 
 export async function localClient(callbacks) {
   const home = homedir();
@@ -50,7 +51,7 @@ export async function localClient(callbacks) {
     role: 'operator',
     sharedStateMode: 'read-only',
     scopes: ['operator.read', 'operator.write', 'operator.approvals', 'operator.talk'],
-    caps: ['session-scoped-events', 'approvals', 'tool-events'],
+    caps: ['session-scoped-events', 'approvals', 'tool-events', 'model-selection-policy'],
     requestTimeoutMs: 25000,
     ...callbacks
   });
@@ -403,6 +404,55 @@ export function bridge(client, emit, files = {}) {
   let approver = false, talker = false;
   let dictation = null, speech = 0, converting = Promise.resolve();
   const modelFacts = new Map();
+  let modelRead = 0;
+  const modelSaves = new Map();
+  async function fetchModelControls(key) {
+    const [session, catalog] = await Promise.all([
+      call('sessions.describe', {key}), call('models.list', {view: 'configured', sessionKey: key})
+    ]);
+    return modelControls(session, catalog);
+  }
+  async function sendModelControls(key) {
+    const read = ++modelRead, rev = generation;
+    const attached = () => online && selected === key && generation === rev && read === modelRead;
+    try {
+      const controls = await fetchModelControls(key);
+      if (attached() && current?.id === controls.sessionId)
+        out({type: 'chat-model-options', key, ...controls});
+      else if (attached()) out({type: 'chat-model-error', key, message: 'The conversation changed. Reopen model settings.'});
+    } catch {
+      if (attached()) out({type: 'chat-model-error', key, message: 'Could not load the model catalog. Try again.'});
+    }
+  }
+  async function updateModelControls(m, key) {
+    const rev = generation;
+    const attached = () => online && selected === key && generation === rev && current?.id === m.id;
+    const job = (async () => {
+      const controls = await fetchModelControls(key);
+      if (!attached() || controls.sessionId !== m.id) throw Error('changed');
+      if (m.revision && controls.revision && m.revision !== controls.revision) throw Error('changed');
+      const patch = makeModelPatch(controls, m.field, m.value);
+      await call('sessions.patch', {key, expectedSessionId: m.id, ...patch});
+    })();
+    modelSaves.set(key, job);
+    try {
+      await job;
+      if (attached()) {
+        out({type: 'chat-model-saved', key});
+        await sendModelControls(key);
+        refresh();
+        roster();
+      }
+    } catch (e) {
+      if (attached()) {
+        out({type: 'chat-model-save-error', key, refreshing: true, message: e.message === 'changed' ? 'The model changed elsewhere. Select again.' :
+          e.message === 'unsupported' ? 'This choice is not available for the current model.' : 'OpenClaw did not save this choice.'});
+        await sendModelControls(key);
+      }
+    } finally {
+      if (modelSaves.get(key) === job) modelSaves.delete(key);
+    }
+  }
   // Side panel: the plan, files this conversation touched, and one open document.
   const page = files.page?.(m => page && out(m)), app = files.app?.(m => app && out(m)), roots = new Map(), listed = new Map();
   let details = false, detailsTimer, mentioned = new Map(), moved = new Map(), doc = null, docTurn = 0;
@@ -423,14 +473,16 @@ export function bridge(client, emit, files = {}) {
     return {id, name, path, size: info.size, view: await viewOf(path, name), at: info.mtimeMs, ...more};
   };
   const plans = new Map(), touched = new Map();
+  let detailRequest = 0;
   async function sendDetails() {
     const key = selected, rev = generation;
     if (!key || !online || !details) return;
+    const request = ++detailRequest;
     const [card, list] = await Promise.all([
       call('progressCard.get', {sessionKey: key}).catch(() => plans.get(key)), call('sessions.files.list', {sessionKey: key}).catch(() => touched.get(key))
     ]); // A failed request repeats the last answer instead of emptying the panel.
-    plans.set(key, card);
-    touched.set(key, list);
+    if (key !== selected || rev !== generation || !details || request !== detailRequest) return;
+    // Route/file discovery below is asynchronous too. Commit neither cache until this snapshot wins.
     const root = string(list?.root), items = new Map();
     const put = async (path, more) => {
       const item = !items.has(path) && await entry(path, more);
@@ -443,7 +495,9 @@ export function bridge(client, emit, files = {}) {
     for (const f of session.filter(f => f.kind === 'modified').slice(0, 80)) await put(f.path, {kind: 'modified'});
     for (const path of [...mentioned.keys()].slice(-60)) await put(path, {kind: 'mentioned'});
     for (const f of session.filter(f => f.kind === 'read').slice(0, 40)) await put(f.path, {kind: 'read'});
-    if (key !== selected || rev !== generation || !details) return;
+    if (key !== selected || rev !== generation || !details || request !== detailRequest) return;
+    plans.set(key, card);
+    touched.set(key, list);
     const c = card?.card;
     out({
       type: 'details',
@@ -522,13 +576,14 @@ export function bridge(client, emit, files = {}) {
     const name = item?.name || basename(path), kind = await viewOf(path, name), source = !!m.source || kind === 'text';
     if (turn !== docTurn) return;
     const live = {html: page, app}[kind], mine = doc = {id, path, kind, mtime: 0, live};
+    const backend = kind === 'app' ? previewBackend(m.mode, m.backend, !local) : '';
     const send = async () => {
       const head = {type: 'doc', id, name, path: local ? path : '', turn};
       if (live && !source) {
         mine.mtime = (await stat(path)).mtimeMs;
         if (doc !== mine) return;
-        out({...head, view: kind, net: !!m.net});
-        await live.open({path, folder: local ? dirname(path) : null, alone: !local, net: m.net, natural: !!m.natural, reads: !!m.reads, id: turn, w: m.w, h: m.h, scale: m.scale});
+        out({...head, view: kind, net: !!m.net, backend, acceleratedIssue: kind === 'app' && local ? app.status?.() ?? '' : ''});
+        await live.open({path, folder: local ? dirname(path) : null, alone: !local, net: m.net, mode: backend && backend !== 'xvfb' ? 'accelerated' : 'safe', backend, natural: !!m.natural, reads: !!m.reads, id: turn, w: m.w, h: m.h, scale: m.scale});
         return;
       }
       if (kind === 'image' || kind === 'model' || kind === 'none') {
@@ -555,7 +610,7 @@ export function bridge(client, emit, files = {}) {
           mine.mtime = info.mtimeMs;
           if (kind === 'html' && !source) await page.reload();
           else if (kind === 'app' && !source) {
-            if (app.running()) await send(); // A program that was closed stays closed.
+            if (backend === 'xvfb' && app.running()) await send(); // Never re-execute a changed binary with GPU permission automatically.
           }
           else await send();
         }
@@ -691,7 +746,7 @@ export function bridge(client, emit, files = {}) {
       });
     }
     await noteMoves(data.messages, results, root);
-    if (key !== selected || rev !== generation || !online) return; // Looking up files takes a moment.
+    if (key !== selected || rev !== generation || !online || (!older && seq < current?.last)) return; // Looking up files takes a moment.
     const reset = !!data.windowReset || current?.id !== id;
     detailsSoon(older ? 100 : reset ? 30 : 700);
     if (reset) current = {id, expanded: false};
@@ -970,7 +1025,21 @@ export function bridge(client, emit, files = {}) {
     }
     if (op === 'details') {
       details = !!m.on;
+      if (!details) ++detailRequest;
       if (details) await sendDetails().catch(() => {});
+      return;
+    }
+    if (op === 'chat-model-options') {
+      if (key === selected && online && current?.id === m.id) await sendModelControls(key);
+      else out({type: 'chat-model-error', key, message: 'The conversation is not ready. Try again.'});
+      return;
+    }
+    if (op === 'chat-model-update') {
+      if (!writable || !online || key !== selected || !current || current.id !== m.id || current.disabled || modelSaves.has(key)) {
+        out({type: 'chat-model-save-error', key, message: 'Model settings are not writable for this conversation right now.'});
+        return;
+      }
+      await updateModelControls(m, key);
       return;
     }
     if (op === 'doc') {
@@ -1102,6 +1171,9 @@ export function bridge(client, emit, files = {}) {
         });
         await list();
         return;
+      }
+      if (op === 'send' && modelSaves.has(key)) {
+        try { await modelSaves.get(key); } catch { throw Error('model-settings'); }
       }
       if (!current || selected !== key || m.id !== current.id || !catalog.has(key) ||
           catalog.get(key).disabled || current.disabled)

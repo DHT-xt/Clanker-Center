@@ -31,6 +31,14 @@ enum {
     DocSave,
     DocNatural,
     DocReads,
+    DocModeSafe,
+    DocModeAccelerated,
+    DocBackendX11,
+    DocBackendWayland,
+    ChatModelSettings,
+    ChatModelsTab = 570,
+    ChatModelRetry = 573,
+    ChatModelChoice = 600,
     ChatSection = 700,
     ChatRow = 1000,
     ChatLink = 2000,
@@ -54,11 +62,17 @@ enum {
 std::vector<string> hitKeys, hitLinks, hitMedia, hitFiles, hitDecisions, hitModels, hitTools, hitSpeech, hitSteps, hitFilesTouched, hitActivity, hitPreview, hitSave, menuGroups;
 string menuKey; // Conversation whose group menu is open.
 string hoverLink;
+bool chatModelMenu = false;
+int modelTab = 0, modelScroll = 0, modelScrollMax = 0;
+string modelQuery;
+Box chatModelAnchor{};
+std::vector<string> modelPickerHits;
 // Stable identity for a dynamic target. Updates can reorder rows between press and release.
 string target(int a) const {
     auto at = [](auto &list, int i) { return i < int(list.size()) ? list[i] : string{}; };
     if (a >= SearchPick) return a - SearchPick < int(found.size()) ? found[a - SearchPick].key() : string{};
     if (a == SearchFrame) return {};
+    if (a >= ChatModelChoice && a < ChatModelChoice + 40) return at(modelPickerHits, a - ChatModelChoice);
     if (a >= FileSave) return at(hitSave, a - FileSave);
     if (a >= FilePreview) return at(hitPreview, a - FilePreview);
     if (a >= PanelStep) return at(hitActivity, a - PanelStep);
@@ -282,6 +296,7 @@ void recent(Box b) {
 #include "rich_text.inc"
 #include "panel.inc"
 #include "search.inc"
+#include "chat_settings.inc"
 void compose(Box b) {
     auto &draft = chat.draft();
     bool enabled = chat.editable();
@@ -318,10 +333,13 @@ void compose(Box b) {
                stop ? chat.online
                     : chat.sendable() && (!draft.files.empty() || draft.text.find_first_not_of(" \t\r\n") != string::npos),
                true);
+    chatModelAnchor = {b.x + b.w - 92, b.y + 65, 92, 25};
+    chatButton(chatModelAnchor, ChatModelSettings, "Model  ▾", chat.mayConfigureModel());
     string status = chat.dictation != Conversations::Quiet ? voiceStatus()
                     : !chat.notice.empty()           ? chat.notice
                     : !chat.online                 ? "Offline · draft kept in this window"
                     : !chat.pending.empty()        ? "Sending…"
+                    : chat.modelSettings.saving    ? "Saving model settings…"
                     : chat.active                  ? "OpenClaw is working…"
                     : !chat.write || (chat.disabled && !chat.waiting()) ? "Read only"
                                                    : "Enter to send   /   Shift + Enter for a new line   /   Drop or paste files";
@@ -434,6 +452,7 @@ void editDraft(string value) {
 bool chatInput(SDL_Event &e) {
     if (!s.live || s.modal || s.page != 1)
         return false;
+    if (chatSettingsInput(e)) return true;
     if (overlayOpen() && (e.type == SDL_EVENT_MOUSE_WHEEL || e.type == SDL_EVENT_KEY_DOWN ||
                              e.type == SDL_EVENT_TEXT_INPUT || e.type == SDL_EVENT_DROP_FILE))
         return true;
@@ -557,7 +576,7 @@ void activate(int a) {
         closeOverlays();
         return s.act(a);
     }
-    if (panelAction(a) || extraAction(a))
+    if (chatSettingsAction(a) || panelAction(a) || extraAction(a))
         return;
     if (a >= ChatLink) {
         if (!openLink(pressedKey))
@@ -610,7 +629,7 @@ void activate(int a) {
         s.act(a);
 }
 bool wantsText() const override {
-    return s.live && s.page == 1 && !s.modal && !overlayOpen() && (pageFocus || (chat.focused && chat.editable()));
+    return s.live && s.page == 1 && !s.modal && (chatModelMenu ? modelTab == 0 : !overlayOpen() && (pageFocus || (chat.focused && chat.editable())));
 }
 bool poll() override {
     if (!s.live)

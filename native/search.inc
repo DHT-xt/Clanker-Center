@@ -212,11 +212,12 @@ int chevron(int x, int cy, int size, Color c) {
 // Pressed into the surface, in every style: dark inside, shaded from the top left, lit at the lower right lip.
 void sunkenBar(Box b, float lit) {
     const float radius = jupiter() ? b.h * .5f : ascii() ? 14.f : 9.f;
-    const Color deep = ascii() ? 0x020203 : jupiter() ? 0x0d0716 : 0x070818, floor = ascii() ? 0x0b0b0d : jupiter() ? 0x1d1230 : 0x14163a;
-    softEdge({b.x - 1, b.y - 1, b.w + 2, b.h + 2}, radius + 1, 3, ascii() ? .16f : .2f, .55f, true); // Outer lip
-    softShape(b, radius, blend(deep, ice, .05f * lit), blend(floor, ice, .07f * lit), 1);
-    softEdge(b, radius, 13, ascii() ? .1f : .12f, 1.f, true);
-    softEdge(b, radius, 5, ascii() ? .16f : .2f, .9f, true);
+    const Color deep = ascii() ? 0x030304 : jupiter() ? 0x0a0511 : 0x060713, floor = ascii() ? 0x101012 : jupiter() ? 0x180c26 : 0x0e1030;
+    // A thin highlight below the rim and a wider inward shadow above it, never an outer glow.
+    softEdge({b.x - 1, b.y - 1, b.w + 2, b.h + 2}, radius + 1, 2, .26f, .85f, true);
+    softShape(b, radius, deep, blend(floor, ice, .035f * lit), 1);
+    softEdge(b, radius, 13, .07f, .95f, true);
+    softEdge(b, radius, 4, .21f, .90f, true);
     if (!ascii())
         return;
     const auto &g = sheet(8);
@@ -225,9 +226,9 @@ void sunkenBar(Box b, float lit) {
         const float d = edgeDistance(b, radius, x, y, nx, ny), fall = 1 + d / 9;
         if (d > -1 || d < -9)
             return;
-        const float v = std::max(0.f, (nx + ny) * .70711f) * fall * (.5f + .3f * lit) * (.75f + .5f * noise(col, row, int(spaceTime * 5)));
+        const float v = std::max(0.f, (nx + ny) * .70711f) * fall * .66f * (.75f + .5f * noise(col, row));
         if (v > .1f)
-            put(g, shade(v), col * g.w, row * g.h, .1f + .4f * v);
+            put(g, shade(v), col * g.w, row * g.h, .1f + (.28f + .16f * lit) * v);
     });
     flush(g);
 }
@@ -247,7 +248,7 @@ void searchPrompt() {
     const bool over = hit(b, Search);
     const float lit = warmth(b, over);
     sunkenBar(b, lit);
-    const int cy = b.y + b.h / 2, x = promptText(chevron(b.x + 18, cy, 15, blend(ice, fg, lit)), cy, 13);
+    const int cy = b.y + b.h / 2, x = promptText(chevron(b.x + 17, cy, 17, blend(fg, ice, .25f * lit)), cy, 13);
     const int hint = b.w >= 330 ? 62 : 0;
     text(fit("search", b.x + b.w - 20 - hint - x, 13, 3), x, cy, 13, dim, 3);
     if (hint) text("ctrl+k", b.x + b.w - 14, cy, 12, dim, 3, 1);

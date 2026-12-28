@@ -9,6 +9,11 @@ import {open, readdir, readFile, realpath, stat} from 'node:fs/promises';
 import {homedir} from 'node:os';
 import {basename, dirname, extname, join, sep} from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {acceleratedStatus, gpuArgs, startAccelerated} from './accelerated.mjs';
+
+export function previewBackend(mode, backend, alone) {
+  return mode === 'accelerated' && !alone && ['gamescope-x11', 'gamescope-wayland'].includes(backend) ? backend : 'xvfb';
+}
 
 const here = dirname(fileURLToPath(import.meta.url));
 const toolkits = /^\s*(?:from|import)\s+(?:PySide[26]|PyQt[56]|tkinter|customtkinter|gi|wx|kivy|pygame|pyglet|arcade|dearpygui|glfw|sdl2|sdl3|ursina|raylib|pyray|flet|toga)\b/m;
@@ -69,16 +74,15 @@ export function xvfbPath() {
     process.env.CLANKER_XVFB, '/usr/bin/Xvfb', join(process.env.XDG_DATA_HOME || join(homedir(), '.local/share'), 'clanker-center/xvfb/Xvfb')
   ].find(p => p && existsSync(p));
 }
-function system(files) {
+function system(files, software = true) {
   const args = [
     '--unshare-all', '--die-with-parent', '--new-session', '--clearenv', '--cap-drop', 'ALL', '--hostname', 'preview', '--ro-bind', '/usr', '/usr', '--symlink', 'usr/lib', '/lib',
     '--symlink', 'usr/lib', '/lib64', '--symlink', 'usr/bin', '/bin', '--symlink', 'usr/bin', '/sbin', '--proc', '/proc',
     '--dev', '/dev', '--tmpfs', '/tmp', '--bind', files.socket, '/tmp/.X11-unix', '--ro-bind', files.passwd, '/etc/passwd', '--ro-bind', files.group, '/etc/group',
-    '--setenv', 'PATH', '/usr/bin', '--setenv', 'DISPLAY', ':1', '--setenv', 'LANG', process.env.LANG || 'C.UTF-8',
-    // Software drawing for everyone: graphics drivers fail without the devices they expect.
-    '--setenv', 'LIBGL_ALWAYS_SOFTWARE', '1', '--setenv', '__GLX_VENDOR_LIBRARY_NAME', 'mesa',
-    '--setenv', '__EGL_VENDOR_LIBRARY_FILENAMES', '/usr/share/glvnd/egl_vendor.d/50_mesa.json'
+    '--setenv', 'PATH', '/usr/bin', '--setenv', 'DISPLAY', ':1', '--setenv', 'LANG', process.env.LANG || 'C.UTF-8'
   ];
+  if (software) args.push('--setenv', 'LIBGL_ALWAYS_SOFTWARE', '1', '--setenv', '__GLX_VENDOR_LIBRARY_NAME', 'mesa',
+    '--setenv', '__EGL_VENDOR_LIBRARY_FILENAMES', '/usr/share/glvnd/egl_vendor.d/50_mesa.json');
   for (const name of ['ld.so.cache', 'ld.so.conf', 'ld.so.conf.d', 'fonts', 'localtime', 'locale.conf', 'gtk-3.0', 'gtk-4.0', 'xdg', 'python', 'java-openjdk'])
     args.push('--ro-bind-try', '/etc/' + name, '/etc/' + name);
   return args;
@@ -95,12 +99,19 @@ const secrets = [
   '.local/share/keyrings', '.local/share/kwalletd', '.cache'
 ];
 async function launch(path, kind, root, files, overlay, reads) {
-  const args = system(files), exec = [];
+  const accel = files.accel, video = accel && files.backend === 'gamescope-wayland' ? 'wayland' : 'x11';
+  const args = system(files, !accel), exec = [];
   args.push(
       '--dir', '/home/app', '--dir', '/run/user/app', '--chmod', '0700', '/run/user/app', '--setenv', 'HOME', '/home/app', '--setenv', 'USER', 'app',
-      '--setenv', 'XDG_RUNTIME_DIR', '/run/user/app', '--setenv', 'XDG_SESSION_TYPE', 'x11', '--setenv', 'QT_QPA_PLATFORM', 'xcb',
-      '--setenv', 'GDK_BACKEND', 'x11', '--setenv', 'SDL_VIDEODRIVER', 'x11', '--setenv', 'SDL_VIDEO_DRIVER', 'x11', '--setenv', 'SDL_AUDIODRIVER', 'dummy',
+      '--setenv', 'XDG_RUNTIME_DIR', '/run/user/app', '--setenv', 'XDG_SESSION_TYPE', video, '--setenv', 'QT_QPA_PLATFORM', video === 'wayland' ? 'wayland' : 'xcb',
+      '--setenv', 'GDK_BACKEND', video, '--setenv', 'SDL_VIDEODRIVER', video, '--setenv', 'SDL_VIDEO_DRIVER', video, '--setenv', 'SDL_AUDIODRIVER', accel ? 'pulseaudio' : 'dummy',
       '--setenv', 'GTK_USE_PORTAL', '0', '--setenv', 'NO_AT_BRIDGE', '1', '--setenv', 'GTK_A11Y', 'none', '--setenv', 'PYTHONUNBUFFERED', '1', '--setenv', 'PYTHONDONTWRITEBYTECODE', '1', '--setenv', 'APPIMAGE_EXTRACT_AND_RUN', '1');
+  if (accel) {
+    args.push(...gpuArgs(accel.gpu), '--setenv', 'DISPLAY', accel.display,
+      '--ro-bind', accel.pulse, '/run/user/app/pulse-preview', '--setenv', 'PULSE_SERVER', 'unix:/run/user/app/pulse-preview',
+      '--setenv', 'PULSE_SINK', 'clanker_preview');
+    if (video === 'wayland') args.push('--ro-bind', accel.wayland, '/run/user/app/wayland-preview', '--setenv', 'WAYLAND_DISPLAY', 'wayland-preview');
+  }
   const layer = folder => args.push(...overlay ? ['--overlay-src', folder, '--tmp-overlay', folder] : ['--ro-bind', folder, folder]);
   if (reads) {
     const home = homedir(), drive = sep + path.split(sep)[1];
@@ -145,6 +156,7 @@ const named = {
 };
 export function appHost(dir, out, viewer = join(here, '../build/app_view')) {
   let now = null, turn = 0;
+  const gpuViewer = join(dirname(viewer), 'accelerated_view');
   function close() {
     const old = now;
     now = null;
@@ -185,43 +197,61 @@ export function appHost(dir, out, viewer = join(here, '../build/app_view')) {
     app.quiet.unref();
   }
   return {
+    status: () => acceleratedStatus(gpuViewer),
     async open({path, id, alone, ...shape}) { // `alone`: a received attachment sees only itself.
       close();
       const mine = ++turn, app = {job: id, processes: [], folder: join(dir, 'app-' + id), shown: false, acks: 0, w: shape.w, h: shape.h, scale: shape.scale, natural: !!shape.natural, reads: !!shape.reads && !alone};
-      const real = await realpath(path), kind = await programKind(real), server = xvfbPath();
+      const backend = app.backend = previewBackend(shape.mode, shape.backend, alone), gpu = backend !== 'xvfb';
+      if (gpu) app.reads = false;
+      const real = await realpath(path), kind = await programKind(real), server = !gpu && xvfbPath();
       if (mine !== turn) return;
-      const missing = !kind ? 'failed' : !server ? 'no-screen' : !existsSync('/usr/bin/bwrap') ? 'no-sandbox' : !existsSync(viewer) ? 'no-viewer' : '';
+      const missing = !kind ? 'failed' : !gpu && !server ? 'no-screen' : !existsSync('/usr/bin/bwrap') ? 'no-sandbox' : !gpu && !existsSync(viewer) ? 'no-viewer' : '';
       if (missing) return out({type: 'page-error', job: id, reason: missing});
+      const why = gpu && acceleratedStatus(gpuViewer);
+      if (why) return out({type: 'page-error', job: id, reason: 'accelerated-unavailable', detail: why});
       const root = alone ? null : await projectFolder(real), files = {socket: join(app.folder, 'x'), passwd: join(app.folder, 'passwd'), group: join(app.folder, 'group')};
       if (mine !== turn) return;
       now = app;
       mkdirSync(files.socket, {recursive: true, mode: 0o700});
       writeFileSync(files.passwd, `app:x:${process.getuid()}:${process.getgid()}::/home/app:/bin/sh\n`);
       writeFileSync(files.group, `app:x:${process.getgid()}:\n`);
+      files.backend = backend;
+      let view;
+      if (gpu) {
+        files.accel = await startAccelerated({app, viewer: gpuViewer, system, files, alive: () => now === app,
+          fail: (reason, detail) => fail(app, reason, detail)});
+        if (!files.accel || app !== now) return;
+        view = files.accel.view;
+      }
       app.command = [await launch(real, kind, root, files, true, app.reads), await launch(real, kind, root, files, false, app.reads)];
       if (app !== now) return;
-      // The server has its own /tmp, so it can never touch the sockets of the real desktop.
-      const screen = spawn('/usr/bin/bwrap', [
-        ...system(files), '--ro-bind', server, '/run/Xvfb', '--', '/run/Xvfb', ':1', '-screen', '0', '3200x2400x24', '-nolisten', 'tcp',
-        '-nolisten', 'local', '-noreset', '-dpi', '96', '-extension', 'MIT-SHM'
-      ], {stdio: ['ignore', 'ignore', process.env.CLANKER_DEBUG ? 'inherit' : 'ignore'], detached: true});
-      app.processes.push(screen);
-      screen.once('exit', () => fail(app, 'no-screen'));
-      screen.once('error', () => fail(app, 'no-screen'));
-      for (let i = 0; !existsSync(join(files.socket, 'X1')); ++i) {
+      if (!gpu) {
+        // The server has its own /tmp, so it can never touch the sockets of the real desktop.
+        const screen = spawn('/usr/bin/bwrap', [
+          ...system(files), '--ro-bind', server, '/run/Xvfb', '--', '/run/Xvfb', ':1', '-screen', '0', '3200x2400x24', '-nolisten', 'tcp',
+          '-nolisten', 'local', '-noreset', '-dpi', '96', '-extension', 'MIT-SHM'
+        ], {stdio: ['ignore', 'ignore', process.env.CLANKER_DEBUG ? 'inherit' : 'ignore'], detached: true});
+        app.processes.push(screen);
+        screen.once('exit', () => fail(app, 'no-screen'));
+        screen.once('error', () => fail(app, 'no-screen'));
+        for (let i = 0; !existsSync(join(files.socket, 'X1')); ++i) {
+          if (app !== now) return;
+          if (i > 200) return fail(app, 'no-screen');
+          await new Promise(r => setTimeout(r, 20));
+        }
         if (app !== now) return;
-        if (i > 200) return fail(app, 'no-screen');
-        await new Promise(r => setTimeout(r, 20));
+        const frames = join(app.folder, 'frames');
+        mkdirSync(frames, {mode: 0o700});
+        view = spawn('/usr/bin/bwrap', [
+          ...system(files), '--ro-bind', viewer, '/run/app_view', '--bind', frames, frames, '--', '/run/app_view', join(frames, 'f-')
+        ], {stdio: ['pipe', 'pipe', process.env.CLANKER_DEBUG ? 'inherit' : 'ignore'], detached: true});
+        app.processes.push(view);
       }
-      if (app !== now) return;
-      const frames = join(app.folder, 'frames');
-      mkdirSync(frames, {mode: 0o700});
-      const view = app.view = spawn('/usr/bin/bwrap', [
-        ...system(files), '--ro-bind', viewer, '/run/app_view', '--bind', frames, frames, '--', '/run/app_view', join(frames, 'f-')
-      ], {stdio: ['pipe', 'pipe', process.env.CLANKER_DEBUG ? 'inherit' : 'ignore'], detached: true});
-      app.processes.push(view);
+      app.view = view;
+      const readyTimer = gpu && setTimeout(() => fail(app, 'accelerated-failed', 'The capture stream or input seat never became ready.\n' + files.accel.log()), 9000);
+      if (readyTimer) readyTimer.unref();
       view.stdin.on('error', () => {});
-      view.once('exit', () => fail(app, 'failed'));
+      view.once('exit', () => { clearTimeout(readyTimer); fail(app, gpu ? 'accelerated-failed' : 'failed', files.accel?.log()); });
       view.once('error', () => fail(app, 'no-viewer'));
       let rest = '';
       view.stdout.on('data', data => {
@@ -231,6 +261,7 @@ export function appHost(dir, out, viewer = join(here, '../build/app_view')) {
           rest = rest.slice(i + 1);
           if (app !== now) return;
           if (word === 'ready') {
+            clearTimeout(readyTimer);
             tell(size(app));
             program(app, true);
           } else if (word === 'window') {
@@ -239,6 +270,7 @@ export function appHost(dir, out, viewer = join(here, '../build/app_view')) {
           } else if (word === 'title')
             out({type: 'page-title', job: app.job, title: more});
           else if (word === 'frame') {
+            if (gpu && !app.shown) { app.shown = true; clearTimeout(app.quiet); }
             if (app.shown) out({type: 'page-frame', job: app.job, path: more});
             else {
               rmSync(more, {force: true});
@@ -268,6 +300,8 @@ export function appHost(dir, out, viewer = join(here, '../build/app_view')) {
       else if (m.kind === 'wheel') {
         const steps = v => Math.sign(v || 0) * Math.max(v ? 1 : 0, Math.round(Math.abs(v || 0) / 100));
         tell(`wheel ${steps(m.dx)} ${steps(m.dy)} ${at}`);
+      } else if (app.backend !== 'xvfb') {
+        if (m.kind === 'key' || m.kind === 'keyup') tell('scan ' + (m.scan | 0) + ' ' + (m.kind === 'key' ? 1 : 0));
       } else if (m.kind === 'key') {
         if (named[m.key]) tell(`key ${id} ${named[m.key]}`);
         else if (m.key === ' ' || (m.mods & 6 && [...String(m.key)].length === 1 && /[!-~]/.test(m.key))) char(m.key.toLowerCase());

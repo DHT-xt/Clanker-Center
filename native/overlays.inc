@@ -6,9 +6,10 @@ struct Confirm {
     int count = 0;
     Uint64 shown = 0;
 } confirm;
-bool overlayOpen() const { return themeMenu || !menuKey.empty() || !menuSection.empty() || confirm.open || !modelFull.empty(); }
+bool overlayOpen() const { return themeMenu || chatModelMenu || !menuKey.empty() || !menuSection.empty() || confirm.open || !modelFull.empty(); }
 void closeOverlays() {
     themeMenu = false;
+    chatModelMenu = false;
     menuKey.clear();
     menuSection.clear();
     modelFull.clear();
@@ -135,6 +136,8 @@ void lookMenu() {
 void overlay() {
     if (themeMenu)
         lookMenu();
+    else if (chatModelMenu)
+        chatSettingsMenu();
     else if (confirm.open)
         confirmation();
     else if (!modelFull.empty())

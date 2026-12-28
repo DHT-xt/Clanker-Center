@@ -74,12 +74,21 @@ void flush(const Sheet &g) {
     cellIndex.clear();
 }
 // Every cell of a layout box, on one grid shared by the whole window so neighbouring effects line up.
-template <class F> void field(const Sheet &g, Box b, F &&f) {
+template <class F> void field(const Sheet &g, Box b, F &&f, int rim = 0) {
     const int l = int(std::floor(b.x * scale / g.w)), t = int(std::floor(b.y * scale / g.h));
     const int right = int(std::ceil((b.x + b.w) * scale / g.w)), bottom = int(std::ceil((b.y + b.h) * scale / g.h));
-    for (int row = t; row < bottom; ++row)
-        for (int col = l; col < right; ++col)
-            f(col, row, (col + .5f) * g.w / scale, (row + .5f) * g.h / scale);
+    const int dx = rim ? int(std::ceil(rim * scale / g.w)) + 1 : 0;
+    const int dy = rim ? int(std::ceil(rim * scale / g.h)) + 1 : 0;
+    for (int row = t; row < bottom; ++row) {
+        auto range = [&](int from, int to) {
+            for (int col = from; col < to; ++col)
+                f(col, row, (col + .5f) * g.w / scale, (row + .5f) * g.h / scale);
+        };
+        if (rim && row >= t + dy && row < bottom - dy && right - l > dx * 2) {
+            range(l, l + dx);
+            range(right - dx, right);
+        } else range(l, right);
+    }
 }
 void advanceSpace() {
     const auto now = tick();
@@ -191,24 +200,16 @@ void softEdge(Box b, float radius, float reach, float light, float dark, bool su
     }
     SDL_RenderGeometry(r, nullptr, v, 2 * n, ix, c);
 }
-// Slow rings spreading from the pointer.
-void ripple(float distance, float strength, float &v, float &alpha) {
-    const float k = strength * (.5f + .5f * std::sin(distance * .2f - float(spaceTime) * 3.2f));
-    v = std::max(v, k * .7f);
-    alpha = std::max(alpha, k * .16f);
-}
 void softGlow(Box b, int k, float strength, bool down) {
     const float radius = std::min({15.f, float(k), b.w * .5f, b.h * .5f});
     softShape(b, radius, down ? 0x0c0c0e : 0x29292d, down ? 0x161618 : 0x19191c, .95f * strength);
     const auto &g = sheet(8);
     field(g, b, [&](int col, int row, float x, float y) {
-        float nx, ny, v = 0, alpha = 0;
+        float nx, ny;
         if (edgeDistance(b, radius, x, y, nx, ny) > -3)
             return;
         const float toward = std::hypot(x - lightX, y - lightY);
-        ripple(toward, strength * lightOn * smooth(1 - toward / 110), v, alpha);
-        if (v > .1f)
-            put(g, shade(v), col * g.w, row * g.h, alpha);
+        put(g, ':', col * g.w, row * g.h, .23f * strength * lightOn * smooth(1 - toward / 110));
     });
     flush(g);
 }
@@ -231,44 +232,30 @@ void softSurface(Box b, int k, Glass::Kind kind, float hot, bool down) {
             softShape(b, radius, panel ? 0x151517 : blend(0x1b1b1e, 0x29292d, hot), panel ? 0x0a0a0c : blend(0x0c0c0e, 0x18181b, hot), body);
     }
     const auto &g = sheet(panel ? 9 : 8);
-    const float px = lightX, py = lightY, lamp = drawingBackdrop ? 0.f : lightOn;
-    const int beat = int(spaceTime * 5);
-    // Light catches the raised side as characters, thinning out with distance.
+    // Ambient rims have stable glyphs and never react to the pointer passing through neighbours.
     const float band = panel ? 13.f : 8.f;
     Box area = sunken ? b : Box{b.x - int(band), b.y - int(band), b.w + 2 * int(band), b.h + 2 * int(band)};
     field(g, area, [&](int col, int row, float x, float y) {
         float nx, ny;
         const float d = edgeDistance(b, radius, x, y, nx, ny);
-        const float toward = std::sqrt((x - px) * (x - px) + (y - py) * (y - py)), near = lamp * smooth(1 - toward / (panel ? 150.f : 90.f));
         float v = 0, alpha = 0;
         if (!sunken && d > 1.5f && d < band) {
             const float lit = (-nx - ny) * .70711f, fall = 1 - d / band;
-            v = std::max(0.f, lit) * fall * .62f + near * fall * .45f;
-            v *= .72f + .5f * noise(col, row, beat + int(noise(col, row) * 40));
+            v = std::max(0.f, lit) * fall * .62f;
+            v *= .72f + .5f * noise(col, row);
             alpha = .16f + .5f * v;
         } else if (sunken && d < -1 && d > -9) {
             const float lit = (nx + ny) * .70711f, fall = 1 + d / 9;
             v = std::max(0.f, lit) * fall * .5f;
             alpha = .3f * v + .05f;
         }
-        if (!panel && d < -3) {
-            if (kind == Glass::Selected) { // A slow scan runs through the chosen item.
-                // Strongest away from the label, which starts on the left.
-                const float wave = .5f + .5f * std::sin((col + row * 2) * .42f - float(spaceTime) * 2.2f), side = b.w > 110 ? smooth((x - b.x) / b.w * 1.7f - .7f) : .35f;
-                v = std::max(v, wave * .5f * side);
-                alpha = std::max(alpha, wave * .3f * side);
-            }
-            if (kind == Glass::Ice) {
-                const float sweep = std::fmod(float(spaceTime) * 85, b.w + 240.f) - 60, k = smooth(1 - std::abs(x + y * .5f - b.y * .5f - b.x - sweep) / 46);
-                v = std::max(v, .1f + k * .6f);
-                alpha = std::max(alpha, .05f + k * .15f);
-            }
-            if (hot > .01f)
-                ripple(toward, near * hot, v, alpha);
-        }
         if (v > .1f)
             put(g, shade(v), col * g.w, row * g.h, alpha);
-    });
+        if (!panel && !drawingBackdrop && d < -3 && hot > 0) {
+            const float near = smooth(1 - std::hypot(x - lightX, y - lightY) / 100);
+            put(g, ':', col * g.w, row * g.h, .19f * near * hot * lightOn);
+        }
+    }, panel ? int(band * 2 + radius) : 0);
     flush(g);
 }
 // Small pieces ---------------------------------------------------------------
@@ -282,7 +269,7 @@ void asciiLine(int x, int y, int w, float alpha) {
     auto &g = sheet(9);
     const int n = int(w * scale) / (g.w * 2);
     for (int i = 0; i < n; ++i)
-        put(g, '-', x * scale + float(i) * 2 * g.w, y * scale - g.h * .5f, alpha * (.75f + .25f * noise(i, y, int(spaceTime * 2))));
+        put(g, '-', x * scale + float(i) * 2 * g.w, y * scale - g.h * .5f, alpha * (.75f + .25f * noise(i, y)));
     flush(g);
 }
 void asciiBar(Box b, float part) {
@@ -293,8 +280,7 @@ void asciiBar(Box b, float part) {
         const int at = i - 1;
         const bool edge = i == 0 || i == n - 1;
         const char c = i == 0 ? '[' : edge ? ']' : at < full - 1 ? '=' : at == full - 1 ? '>' : '.';
-        const bool pulse = at < full && at == int(spaceTime * 12) % std::max(1, n * 2);
-        put(g, pulse ? '#' : c, b.x * scale + float(i) * g.w, top, edge ? .7f : at < full ? .95f : .3f);
+        put(g, c, b.x * scale + float(i) * g.w, top, edge ? .7f : at < full ? .95f : .3f);
     }
     flush(g);
 }
