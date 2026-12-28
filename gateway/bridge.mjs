@@ -160,7 +160,7 @@ export function programPaths(text, root = '') {
   for (const [, code] of text.matchAll(/`([^`\n]{2,400})`/g)) {
     const path = code.trim().replace(/^(?:\S*\/)?python3?\s+/, '').replace(/^~(?=\/)/, homedir());
     if (/^[a-z][\w+.-]*:|[*?$<>|;&]|^-/i.test(path) || path.includes('\0')) continue;
-    if (!/\.(pyw?|qml|ui|AppImage)$/i.test(path) && !(path.includes('/') && !/\.\w{1,8}$/.test(path) && !path.endsWith('/'))) continue;
+    if (!/\.(pyw?|qml|ui|AppImage|exe|x86_64|x86|bin)$/i.test(path) && !(path.includes('/') && !/\.\w{1,8}$/.test(path) && !path.endsWith('/'))) continue;
     if (isAbsolute(path) || root) found.add(normalize(isAbsolute(path) ? path : join(root, path)));
   }
   return [...found].slice(0, 12);

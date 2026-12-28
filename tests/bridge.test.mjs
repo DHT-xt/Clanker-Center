@@ -224,13 +224,17 @@ assert.deepEqual(events.at(-1).parts.map(p => p.text ?? p.tool.state), ['Vou pro
 assert.ok(!JSON.stringify(events).includes('SECRET OUTPUT'));
 agent('chat', {state: 'delta', replace: true, deltaText: 'Recomeço'});
 assert.equal(events.at(-1).text, 'Recomeço');
+// An empty correction near the end of a reply must not blank what is already on the screen.
+agent('chat', {state: 'delta', replace: true, deltaText: ''});
+assert.equal(events.findLast(e => e.type === 'stream').text, 'Recomeço');
 // Joining a run halfway waits for the beginning instead of showing a fragment.
 const shownBefore = events.filter(e => e.type === 'stream').length;
 callbacks.onEvent({event: 'chat', payload: {sessionKey: key, runId: 'r3', state: 'delta', deltaText: 'do texto'}});
 assert.equal(events.filter(e => e.type === 'stream').length, shownBefore);
 inFlight = {runId: 'r3', text: 'Começo do', events: [{stream: 'tool', data: {phase: 'start', toolCallId: 'x', name: 'read', args: {path: '/a'}, bufferEnd: 0}}]};
 await command({op: 'refresh'});
-assert.deepEqual(events.at(-1).parts, [{tool: {id: 'x', label: 'Read file', detail: '/a', state: 'running'}}, {text: 'Começo do texto'}]);
+// History and the reply in progress arrive as one event, so nothing is missing for a moment in between.
+assert.deepEqual(events.at(-1).live.parts, [{tool: {id: 'x', label: 'Read file', detail: '/a', state: 'running'}}, {text: 'Começo do texto'}]);
 inFlight = undefined;
 assert.equal(join2('abc', 'bc'), 'abc');
 assert.equal(join2('abc', 'cde'), 'abcde');
@@ -252,6 +256,14 @@ await command({op: 'refresh'});
 const shape = events.at(-1).messages.at(-1).parts.at(-1).media;
 assert.equal(shape.id, 'local:' + blend);
 assert.ok(shape.model);
+// A program written as code becomes a card with Run, also when it is a Windows one.
+const demo = join(process.cwd(), 'examples/windows/ClankerDemo.exe');
+modelText = `Ready: \`${demo}\``;
+await command({op: 'refresh'});
+const program = events.at(-1).messages.at(-1).parts.at(-1).media;
+assert.deepEqual([program.name, program.app], ['ClankerDemo.exe', true]);
+modelText = `Done: \`${blend}\``;
+await command({op: 'refresh'});
 for (let i = 0; i < 2; ++i) {
   await command({op: 'model', id: shape.id});
   assert.equal(await readFile(events.at(-1).path, 'utf8'), 'GLB of ' + blend);
@@ -278,7 +290,7 @@ assert.deepEqual(events.at(-1).messages.flatMap(m => m.parts).filter(p => p.medi
 await command({op: 'details', on: true});
 const side = events.at(-1);
 assert.deepEqual(side.steps, [{text: 'One', state: 'completed'}, {text: 'Two', state: 'in_progress'}]);
-assert.deepEqual(side.files.map(f => [f.name, f.kind, f.view]), [['moved.txt', 'moved', 'text'], ['edited.md', 'modified', 'md']]);
+assert.deepEqual(side.files.map(f => [f.name, f.kind, f.view]), [['moved.txt', 'moved', 'text'], ['edited.md', 'modified', 'md'], ['ClankerDemo.exe', 'mentioned', 'app']]);
 assert.equal(side.files[0].from, join(dir, 'old.txt'));
 await command({op: 'doc', id: side.files[1].id});
 assert.deepEqual(events.at(-1).parts.map(p => p.media?.id ?? p.text), ['# Title', 'file:' + join(dir, 'pic.png'), '![out](../x.png)']);

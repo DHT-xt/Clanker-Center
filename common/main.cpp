@@ -1,4 +1,5 @@
 #include "demo.hpp"
+#include "frame_sync.hpp"
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
@@ -37,6 +38,7 @@ int main(int argc, char **argv) try {
     must(string(SDL_GetRendererName(r)) == "vulkan");
     printf("%s | %s / %s\n", variant, SDL_GetCurrentVideoDriver(), SDL_GetRendererName(r));
     SDL_SetRenderVSync(r, frames ? 0 : 1);
+    const FrameSync sync(r);
     auto ui = create(window, r, s);
 #ifndef DEMO_B
     // Remember the chosen style. Checks and captures always start from the first one.
@@ -52,6 +54,7 @@ int main(int argc, char **argv) try {
     bool run = true;
     float scale = 1;
     auto render = [&](string file = "", int tw = 0, int th = 0) {
+        sync.begin(); // The previous frame must be finished before its memory is written again.
         int w, h;
         must(SDL_GetRenderOutputSize(r, &w, &h));
         if (tw) {

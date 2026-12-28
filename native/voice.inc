@@ -192,13 +192,14 @@ void micButton(Box b) {
     else
         icon(on ? "stop" : "mic", b.x + 9, b.y + 9, 18, on ? ink : enabled ? (hot ? fg : ice) : dim);
 }
-void autoReadToggle(int right, int cy) {
+int autoReadToggle(int right, int cy) { // Returns its width
     string label = chat.autoRead ? "Read replies aloud: on" : "Read replies aloud: off";
     int w = measure(label, 12) + 30;
     Box b{right - w, cy - 11, w, 22};
     bool hot = hit(b, ChatAutoRead);
     icon("speaker", b.x + 4, cy - 7, 14, chat.autoRead || hot ? ice : dim);
     text(label, b.x + 24, cy, 12, chat.autoRead ? ice : hot ? fg : dim);
+    return w;
 }
 void speechButton(const string &id, int x, int cy, Box clipTo) {
     const bool mine = chat.speechId == id, preparing = mine && !speaker;

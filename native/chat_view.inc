@@ -333,8 +333,6 @@ void compose(Box b) {
                stop ? chat.online
                     : chat.sendable() && (!draft.files.empty() || draft.text.find_first_not_of(" \t\r\n") != string::npos),
                true);
-    chatModelAnchor = {b.x + b.w - 92, b.y + 65, 92, 25};
-    chatButton(chatModelAnchor, ChatModelSettings, "Model  ▾", chat.mayConfigureModel());
     string status = chat.dictation != Conversations::Quiet ? voiceStatus()
                     : !chat.notice.empty()           ? chat.notice
                     : !chat.online                 ? "Offline · draft kept in this window"
@@ -342,13 +340,19 @@ void compose(Box b) {
                     : chat.modelSettings.saving    ? "Saving model settings…"
                     : chat.active                  ? "OpenClaw is working…"
                     : !chat.write || (chat.disabled && !chat.waiting()) ? "Read only"
-                                                   : "Enter to send   /   Shift + Enter for a new line   /   Drop or paste files";
+                                                   : "";
+    // One quiet line of words: the model first, so it never moves, then the hints or the current status.
+    const int cy = b.y + 100, right = b.x + b.w - autoReadToggle(b.x + b.w, cy) - 14;
+    left = modelWord(left, cy, std::min(240, (right - left) / 2));
     // Labels can hide a link's destination, so show the real address before it is opened.
-    if (!hoverLink.empty())
-        text(fit("Open  " + hoverLink, b.w - 20, 12), left, b.y + 100, 12, ice);
-    else
-        text(fit(status, b.w - 220, 12), left, b.y + 100, 12, chat.notice.empty() ? dim : accent);
-    autoReadToggle(b.x + b.w, b.y + 100);
+    const bool link = !hoverLink.empty();
+    if (status.empty()) // Whole hints only: one that does not fit is left out.
+        for (string hint : {"Enter to send", "Shift + Enter for a new line", "Drop or paste files"}) {
+            string next = status + (status.empty() ? "" : "   /   ") + hint;
+            if (measure("/   " + next, 12) > right - left) break;
+            status = next;
+        }
+    if (link || !status.empty()) text(fit("/   " + (link ? "Open  " + hoverLink : status), right - left, 12), left, cy, 12, link ? ice : chat.notice.empty() ? dim : accent);
 }
 void roster(int x, int l, int h) {
     rosterBox = {x, 83, l, h};

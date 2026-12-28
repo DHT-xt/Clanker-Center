@@ -12,6 +12,21 @@ static string modelSettingLabel(string value) {
     if (value == "Xhigh") return "Extra high";
     return value;
 }
+// The model and effort of this conversation, written like the hints beside it. Returns where the next word starts.
+int modelWord(int x, int cy, int room) {
+    const auto &data = chat.modelSettings.data;
+    string effort = data.is_object() ? data.value("thinking", string{}) : "";
+    if (effort.empty() && data.is_object()) effort = data.value("thinkingDefault", string{});
+    const string label = fit((chat.model.empty() ? "Model" : chat.model) + (effort.empty() ? "" : " · " + modelSettingLabel(effort)), room, 12);
+    const bool may = chat.mayConfigureModel();
+    const int w = measure(label, 12);
+    chatModelAnchor = {x - 6, cy - 11, w + (may ? 27 : 12), 22};
+    const bool hot = may && hit(chatModelAnchor, ChatModelSettings);
+    const Color color = hot || chatModelMenu ? fg : dim;
+    text(label, x, cy, 12, color);
+    if (may) text("▾", x + w + 6, cy, 12, color);
+    return x + w + (may ? 27 : 12);
+}
 void chatSettingsMenu() {
     if (!chat.mayConfigureModel()) return closeOverlays();
     using Json = Conversations::Json;
@@ -23,7 +38,7 @@ void chatSettingsMenu() {
     const int width = std::min(470, s.w - 30), rowsVisible = std::clamp((s.h - 290) / 34, 4, 9);
     const int tall = 154 + rowsVisible * 34;
     shield();
-    Box b = panel(chatModelAnchor.x + chatModelAnchor.w - width, chatModelAnchor.y - tall - 7, width, tall);
+    Box b = panel(chatModelAnchor.x, chatModelAnchor.y - tall - 7, width, tall);
     modelPickerHits.clear();
     heading("Model settings", b.x + 15, b.y + 21, 16);
     const auto label = data.value("label", chat.model);

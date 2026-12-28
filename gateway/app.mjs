@@ -10,6 +10,7 @@ import {homedir} from 'node:os';
 import {basename, dirname, extname, join, sep} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {acceleratedStatus, gpuArgs, startAccelerated} from './accelerated.mjs';
+import {windowsArgs, windowsFolder, windowsKind, wine} from './windows.mjs';
 
 export function previewBackend(mode, backend, alone) {
   return mode === 'accelerated' && !alone && ['gamescope-x11', 'gamescope-wayland'].includes(backend) ? backend : 'xvfb';
@@ -18,11 +19,11 @@ export function previewBackend(mode, backend, alone) {
 const here = dirname(fileURLToPath(import.meta.url));
 const toolkits = /^\s*(?:from|import)\s+(?:PySide[26]|PyQt[56]|tkinter|customtkinter|gi|wx|kivy|pygame|pyglet|arcade|dearpygui|glfw|sdl2|sdl3|ursina|raylib|pyray|flet|toga)\b/m;
 const starts = /__main__|\bQ(?:Gui)?Application\s*\(|\bmainloop\s*\(|\.exec_?\s*\(|\bGtk\.(?:main|Application)|\.run\s*\(|\bdisplay\.set_mode\s*\(/;
-const libraries = /lib(?:Qt[56](?:Gui|Widgets|Quick)|gtk-[34]|gtk-x11|SDL2|SDL3|SDL-1|X11|xcb|glfw|wayland-client|wx_gtk|fltk|raylib|sfml-window|GLX)[\w.-]*\.so/;
+const libraries = /lib(?:Qt[56](?:Gui|Widgets|Quick)|gtk-[34]|gtk-x11|SDL2|SDL3|SDL-1|X11|xcb|glfw|wayland-client|wx_gtk|fltk|raylib|sfml-window|GLX|vulkan)[\w.-]*\.so|UnityPlayer\.so/;
 const known = new Map();
 async function inspect(path, info) {
   const ext = extname(path).toLowerCase();
-  if (['.py', '.pyw', ''].includes(ext) || info.mode & 0o111) {
+  if (['.py', '.pyw', '.exe', ''].includes(ext) || info.mode & 0o111) {
     const file = await open(path);
     try {
       const head = Buffer.alloc(Math.min(info.size, 262144));
@@ -36,6 +37,7 @@ async function inspect(path, info) {
         }
         return '';
       }
+      if (ext === '.exe') return windowsKind(head);
       const text = head.toString('utf8');
       if ((['.py', '.pyw'].includes(ext) || /^#!.*\bpython/.test(text)) && toolkits.test(text) && starts.test(text)) return 'python';
     } finally {
@@ -62,9 +64,13 @@ export function broad(folder, home = homedir()) {
       ['Desktop', 'Downloads', 'Documents', '.config', '.local', '.ssh', '.cache'].some(n => folder === join(home, n)) || folder.startsWith('/tmp/.') ;
 }
 const markers = /^(\.git|CMakeLists\.txt|pyproject\.toml|requirements\.txt|setup\.py|meson\.build|package\.json|Cargo\.toml|\.venv|.+\.(pro|qmlproject|sln))$/;
-export async function projectFolder(path) {
+export async function projectFolder(path, kind = '') {
   const folder = dirname(path);
   if (broad(folder)) return null;
+  if (kind === 'windows') { // A finished program, often from elsewhere: its own folder, not the repository around it.
+    const unreal = folder.replace(/\/[^/]+\/Binaries\/Win(?:64|32)$/, '');
+    return broad(unreal) ? folder : unreal;
+  }
   for (let at = folder, i = 0; i < 5 && !broad(at); at = dirname(at), ++i)
     if ((await readdir(at).catch(() => [])).some(n => markers.test(n))) return at;
   return folder;
@@ -144,6 +150,9 @@ async function launch(path, kind, root, files, overlay, reads) {
   else if (kind === 'designer') {
     args.push('--ro-bind', join(here, 'show_ui.py'), '/run/show_ui.py');
     exec.push('/usr/bin/python3', '/run/show_ui.py', path);
+  } else if (kind === 'windows') {
+    args.push(...windowsArgs(files.windows, accel));
+    exec.push(wine, path);
   } else
     exec.push(path);
   args.push('--chdir', dirname(path), '--', ...exec);
@@ -205,17 +214,29 @@ export function appHost(dir, out, viewer = join(here, '../build/app_view')) {
       if (gpu) app.reads = false;
       const real = await realpath(path), kind = await programKind(real), server = !gpu && xvfbPath();
       if (mine !== turn) return;
-      const missing = !kind ? 'failed' : !gpu && !server ? 'no-screen' : !existsSync('/usr/bin/bwrap') ? 'no-sandbox' : !gpu && !existsSync(viewer) ? 'no-viewer' : '';
+      const missing = !kind ? 'failed' : !gpu && !server ? 'no-screen' : !existsSync('/usr/bin/bwrap') ? 'no-sandbox' : kind === 'windows' && !existsSync(wine) ? 'no-wine' : !gpu && !existsSync(viewer) ? 'no-viewer' : '';
       if (missing) return out({type: 'page-error', job: id, reason: missing});
       const why = gpu && acceleratedStatus(gpuViewer);
       if (why) return out({type: 'page-error', job: id, reason: 'accelerated-unavailable', detail: why});
-      const root = alone ? null : await projectFolder(real), files = {socket: join(app.folder, 'x'), passwd: join(app.folder, 'passwd'), group: join(app.folder, 'group')};
+      const root = alone ? null : await projectFolder(real, kind), files = {socket: join(app.folder, 'x'), passwd: join(app.folder, 'passwd'), group: join(app.folder, 'group')};
       if (mine !== turn) return;
       now = app;
       mkdirSync(files.socket, {recursive: true, mode: 0o700});
       writeFileSync(files.passwd, `app:x:${process.getuid()}:${process.getgid()}::/home/app:/bin/sh\n`);
       writeFileSync(files.group, `app:x:${process.getgid()}:\n`);
       files.backend = backend;
+      if (kind === 'windows') {
+        const slow = setTimeout(() => app === now && out({type: 'page-title', job: id, title: '', waiting: true, preparing: true}), 700);
+        try {
+          files.windows = await windowsFolder(system(files, !gpu));
+        } catch (e) {
+          return fail(app, 'failed', e.message);
+        } finally {
+          clearTimeout(slow);
+        }
+        if (app !== now) return;
+        out({type: 'page-title', job: id, title: ''});
+      }
       let view;
       if (gpu) {
         files.accel = await startAccelerated({app, viewer: gpuViewer, system, files, alive: () => now === app,

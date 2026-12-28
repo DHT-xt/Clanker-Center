@@ -122,7 +122,7 @@ struct Conversations {
     }
     struct Doc {
         bool open = false, loading = false, cut = false, net = false, source = false, html = false, md = false, app = false;
-        bool natural = false, reads = false, slow = false; // Keep a program's own size; no window yet.
+        bool natural = false, reads = false, slow = false, preparing = false; // Keep a program's own size; no window yet.
         bool offline = false; // The page asked for something from the internet.
         Str id, name, path, view, text, error, link, frame, log, title;
         Str backend = "xvfb", acceleratedIssue;
@@ -574,7 +574,7 @@ struct Conversations {
             if (!doc.open || e.at("id") != doc.id)
                 return;
             doc.loading = e.at("view") == "html" || e.at("view") == "app";
-            doc.slow = false;
+            doc.slow = doc.preparing = false;
             doc.log.clear();
             doc.title.clear();
             doc.error.clear();
@@ -620,6 +620,7 @@ struct Conversations {
             else if (mine && type == "page-title") {
                 doc.title = e.at("title");
                 doc.slow = e.value("waiting", false);
+                doc.preparing = e.value("preparing", false);
             } else if (mine && type == "page-offline")
                 doc.offline = true;
             else if (mine && type == "page-error") {
@@ -630,6 +631,7 @@ struct Conversations {
                             : why == "crashed"    ? "The program stopped with an error."
                             : why == "no-screen"  ? "Desktop previews need Xvfb. Run tools/get-xvfb.sh once."
                             : why == "no-sandbox" ? "Install bubblewrap to preview desktop programs."
+                            : why == "no-wine"    ? "Install Wine to run Windows programs."
                             : why == "no-viewer"  ? "The desktop viewer is missing. Build the app_view target."
                             : why == "accelerated-unavailable" ? "Accelerated preview is unavailable."
                             : why == "accelerated-failed" ? "The accelerated preview could not start. Try Safe or the other backend."

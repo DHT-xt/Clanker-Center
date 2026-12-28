@@ -317,7 +317,7 @@ void docView(Box b) {
             SDL_RenderTexture(r, pageTexture, nullptr, &dst);
         } else {
             spinner(cx, cy - 12);
-            text(d.view == "html" ? "Opening page…" : d.slow ? "Running, but it has not opened a window yet." : "Starting the program…", cx, cy + 14, 12, dim, 0, 2);
+            text(d.view == "html" ? "Opening page…" : d.preparing ? "Preparing Windows support. Only the first time…" : d.slow ? "Running, but it has not opened a window yet." : "Starting the program…", cx, cy + 14, 12, dim, 0, 2);
         }
         if (pageFocus)
             for (Box edge : {Box{b.x, b.y, b.w, 1}, Box{b.x, b.y + b.h - 1, b.w, 1}, Box{b.x, b.y, 1, b.h}, Box{b.x + b.w - 1, b.y, 1, b.h}})
@@ -435,7 +435,7 @@ void sidePanel(Box b) {
             roundTool(tx, ty, DocReload, "rotate", d.view == "app" ? "Start again" : "Reload");
             tx -= 34;
         }
-        const bool binary = d.app && d.name.find('.') == string::npos;
+        const bool binary = d.app && (d.name.find('.') == string::npos || std::ranges::any_of(std::array{".exe", ".x86_64", ".x86", ".bin", ".AppImage"}, [&](string end) { return d.name.ends_with(end); }));
         if (d.html || d.md || (d.app && !binary)) {
             roundTool(tx, ty, DocSource, preview ? "code" : "eye", preview ? "Show the source" : "Show the preview");
             tx -= 34;
