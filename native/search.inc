@@ -193,21 +193,10 @@ int promptText(int x, int cy, int size) {
     }
     return x;
 }
-// The ">" of a terminal, drawn as one crisp stroke. Returns where the prompt may start.
+// The ">" of a terminal, from the same font as the prompt. Returns where the prompt may start.
 int chevron(int x, int cy, int size, Color c) {
-    const float arm = size * .5f, thick = size * .17f, tip = x + size * .62f;
-    const SDL_FColor col{(c >> 16) / 255.f, ((c >> 8) & 255) / 255.f, (c & 255) / 255.f, 1}, none{col.r, col.g, col.b, 0};
-    for (float side : {-1.f, 1.f}) {
-        const float fx = x, fy = cy + side * arm, tx = tip, ty = cy;
-        const float len = std::hypot(tx - fx, ty - fy), nx = -(ty - fy) / len, ny = (tx - fx) / len;
-        SDL_Vertex v[8];
-        int n = 0, ix[] = {0, 1, 4, 1, 5, 4, 1, 2, 5, 2, 6, 5, 2, 3, 6, 3, 7, 6};
-        for (auto [ex, ey] : {std::pair{fx, fy}, std::pair{tx + (tx - fx) / len * thick * .5f, ty + (ty - fy) / len * thick * .5f}})
-            for (float k : {-thick - .7f, -thick, thick, thick + .7f}) // Soft edges on both sides
-                v[n++] = {{ex + nx * k, ey + ny * k}, std::abs(k) > thick ? none : col, {}};
-        SDL_RenderGeometry(r, nullptr, v, 8, ix, 18);
-    }
-    return x + int(size * 1.35f);
+    text(">", x, cy, size, c, 3);
+    return x + 2 * measure(">", size, 3);
 }
 // Pressed into the surface, in every style: dark inside, shaded from the top left, lit at the lower right lip.
 void sunkenBar(Box b, float lit) {
@@ -248,7 +237,7 @@ void searchPrompt() {
     const bool over = hit(b, Search);
     const float lit = warmth(b, over);
     sunkenBar(b, lit);
-    const int cy = b.y + b.h / 2, x = promptText(chevron(b.x + 17, cy, 17, blend(fg, ice, .25f * lit)), cy, 13);
+    const int cy = b.y + b.h / 2, x = promptText(chevron(b.x + 17, cy, 13, blend(fg, ice, .25f * lit)), cy, 13);
     const int hint = b.w >= 330 ? 62 : 0;
     text(fit("search", b.x + b.w - 20 - hint - x, 13, 3), x, cy, 13, dim, 3);
     if (hint) text("ctrl+k", b.x + b.w - 14, cy, 12, dim, 3, 1);
@@ -278,7 +267,7 @@ void terminal() {
     hit({b.x + b.w - 44, b.y, 44, 30}, Close);
     sunkenBar({b.x + 10, b.y + 30, b.w - 20, 42}, 0);
     // Prompt, with a block cursor that rests solid while typing.
-    const int cy = b.y + 51, start = promptText(chevron(b.x + 26, cy, 17, fg), cy, 15), room = b.x + b.w - 26 - start;
+    const int cy = b.y + 51, start = promptText(chevron(b.x + 26, cy, 15, fg), cy, 15), room = b.x + b.w - 26 - start;
     const string before = s.query.substr(0, searchCaret), after = s.query.substr(searchCaret);
     const float cell = glyph('0', 15, 3).advance;
     const int offset = std::max(0, measure(before, 15, 3) + int(cell) + 2 - room);

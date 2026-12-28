@@ -246,6 +246,18 @@ callbacks.onEvent({event: 'chat', payload: {sessionKey: key, state: 'final', run
 const closedAt = events.length;
 callbacks.onEvent({event: 'agent', payload: {sessionKey: key, runId: 'our-run', stream: 'tool', data: {phase: 'result', toolCallId: 'late', name: 'exec'}}});
 assert.equal(events.length, closedAt);
+// Unread replies: only the open chat's own, still current state is acknowledged, exactly as the Control UI does.
+Object.assign(rows[0], {unread: true, lastActivityAt: 50, markedUnreadAt: 7, sessionId: 'sid1'});
+await command({op: 'refresh'});
+const fresh = events.findLast(e => e.type === 'list').rows[0];
+assert.deepEqual([fresh.unread, fresh.mark], [true, '50:7']);
+await command({op: 'seen', key});
+assert.deepEqual(calls.at(-1), ['sessions.patch', {key, expectedSessionId: 'sid1', unread: false, expectedMarkedUnreadAt: 7}]);
+rows[0].unread = false;
+await command({op: 'refresh'});
+const quietCalls = calls.length;
+await command({op: 'seen', key});
+assert.equal(calls.length, quietCalls);
 // 3D files mentioned in text, including links, quotes and spaces; near misses are ignored.
 assert.deepEqual(modelPaths('Saved `/a/My Dir/x.blend`, [here](file:///t/a%20b.glb), /t/c.fbx. and /t/d.glb.bak or rel/e.glb').sort(),
                  ['/a/My Dir/x.blend', '/t/a b.glb', '/t/c.fbx']);

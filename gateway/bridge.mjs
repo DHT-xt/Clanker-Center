@@ -699,11 +699,13 @@ export function bridge(client, emit, files = {}) {
                                                               disabled: !!s.sendDisabledReason,
                                                               updated: s.updatedAt ?? 0,
                                                               started: s.hasActiveRun ? s.startedAt ?? 0 : 0,
-                                                              section: sectionOf(s)
+                                                              section: sectionOf(s),
+                                                              unread: s.unread === true,
+                                                              mark: `${s.lastActivityAt ?? 0}:${s.markedUnreadAt ?? 0}`
                                                             }));
     catalog = new Map(rows.map(x => [x.key, x]));
     for (const s of (data.list ?? data).sessions)
-      if (catalog.has(s.key)) Object.defineProperty(catalog.get(s.key), 'id', {value: s.sessionId});
+      if (catalog.has(s.key)) Object.defineProperties(catalog.get(s.key), {id: {value: s.sessionId}, marked: {value: s.markedUnreadAt ?? null}});
     out({type: 'list', rows, sections: sections(rows, groups), writable, talker, limits});
   }
   async function history(older = false) {
@@ -1125,6 +1127,11 @@ export function bridge(client, emit, files = {}) {
       }
       if (op === 'older' && key === selected) {
         await history(true);
+        return;
+      }
+      if (op === 'seen') { // Same acknowledgement as the Control UI. A newer reminder set elsewhere wins.
+        const row = writable && catalog.get(key);
+        if (row?.unread) await call('sessions.patch', {key, expectedSessionId: row.id, unread: false, expectedMarkedUnreadAt: row.marked}).catch(() => {});
         return;
       }
       if (!writable) throw Error('readonly');

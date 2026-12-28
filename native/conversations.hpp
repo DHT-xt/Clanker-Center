@@ -19,6 +19,8 @@ struct Conversations {
         long long updated;
         Str section = "ungrouped";
         long long started = 0;
+        bool unread = false;
+        Str mark{}; // Changes with every reply, so only the one that was seen counts as read.
     };
     struct Section {
         Str id, title;
@@ -330,6 +332,18 @@ struct Conversations {
         return nullptr;
     }
     Draft &draft() { return drafts[key]; }
+    std::map<Str, Str> seen; // Read here; the Gateway's list may still say otherwise for a moment.
+    bool unread(const Session &row) const {
+        auto it = seen.find(row.key);
+        return row.unread && (it == seen.end() || it->second != row.mark);
+    }
+    void acknowledge() { // The open conversation is on the screen.
+        auto *row = online && !waiting() ? find(key) : nullptr;
+        if (!row || !unread(*row)) return;
+        seen[key] = row->mark;
+        revision++;
+        if (write) request({{"op", "seen"}, {"key", key}});
+    }
     bool editable() const { return !key.empty() && (!sessionId.empty() || syncing) && !disabled && pending.empty(); }
     struct ModelSettings {
         Json data;
@@ -534,7 +548,7 @@ struct Conversations {
             rows.clear();
             for (auto &v : e.at("rows"))
                 rows.push_back({v.at("key"), v.at("title"), v.at("model"), v.at("agent"), v.at("active"),
-                                v.at("disabled"), v.at("updated"), v.at("section"), v.at("started")});
+                                v.at("disabled"), v.at("updated"), v.at("section"), v.at("started"), v.value("unread", false), v.value("mark", Str{})});
             if (e.contains("limits")) {
                 imageLimit = e["limits"].at("image");
                 fileLimit = e["limits"].at("file");

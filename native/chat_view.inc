@@ -111,7 +111,17 @@ struct Line {
     int width;
 };
 std::vector<Line> editing;
-int editorLine = 0;
+int editorScroll = 0, editorScrollMax = 0; // Layout pixels
+bool editorDrag = false;
+int editorGrab = 0;
+Box editorThumb{};
+static constexpr int EditorLine = 21, EditorTop = 9;
+struct {
+    string text, key;
+    int width = 0;
+    float scale = 0;
+    size_t caret = 0;
+} edited; // What the lines below were measured for
 int measure(const string &str, int size, int font = 0) {
     float w = 0;
     auto p = str.c_str();
@@ -192,11 +202,13 @@ void chatRow(Box b, int i, bool home, Box clip) {
         icon("chat", l, y - 10, 20, ice);
         l += 32;
     }
-    int tw = b.x + b.w - l - 57;
+    const bool fresh = chat.unread(row);
+    int tw = b.x + b.w - l - (home && fresh ? 80 : 57);
     text(fit(row.title, tw, 14, true), l, home ? y : y - 10, 14, fg, true);
     if (!home)
-        text(fit(row.agent + "  /  " + (row.model.empty() ? "OpenClaw" : row.model), b.w - 30, 12), l, y + 12,
+        text(fit(row.agent + "  /  " + (row.model.empty() ? "OpenClaw" : row.model), b.w - (fresh ? 52 : 30), 12), l, y + 12,
              12, dim);
+    if (fresh) unreadBall(b.x + b.w - (home ? 62 : 19), home ? y : y + 11, home ? 6 : 7);
     bool waiting = std::any_of(chat.approvals.begin(), chat.approvals.end(),
                                [&](auto &a) { return a.session == row.key; });
     if (waiting) {
@@ -227,6 +239,8 @@ void sectionHeader(Box b, int i, Box clip) {
     text(fit(section.title, b.w - 104, 13, true), b.x + 27, cy, 13, count ? fg : dim, true);
     if (busy && closed)
         spinner(b.x + b.w - 66, cy);
+    else if (const int fresh = closed ? unreadChats(section.id) : 0)
+        unreadBall(b.x + b.w - 66, cy, 9, fresh);
     if (add)
         addButton(plus, ChatSectionNew + i, true, clip, true);
     text(to_string(count), b.x + b.w - 36, cy, 12, dim, false, 1);
@@ -293,32 +307,74 @@ void recent(Box b) {
         chatRow({b.x + 12, y + 1, b.w - 24, h - 2}, i, true, b);
     }
 }
+#include "unread.inc"
 #include "rich_text.inc"
 #include "panel.inc"
 #include "search.inc"
 #include "chat_settings.inc"
-void compose(Box b) {
+// How much taller than three lines the message box is. It grows with the text, then scrolls.
+int growEditor(int width, int room) {
     auto &draft = chat.draft();
+    const bool changed = edited.text != draft.text || edited.width != width || edited.scale != scale || edited.key != chat.key;
+    if (changed) editing = wrap(draft.text, width - 30, 15);
+    const int lines = std::clamp(int(editing.size()), 3, std::clamp(3 + room / EditorLine, 3, 12)), view = lines * EditorLine;
+    editorScrollMax = std::max(0, int(editing.size()) * EditorLine - view);
+    if (changed || edited.caret != draft.caret) { // Typing brings the cursor back into view; the wheel may leave it.
+        const int y = caretLine() * EditorLine;
+        editorScroll = std::clamp(editorScroll, y + EditorLine - view, y);
+        edited = {draft.text, chat.key, width, scale, draft.caret};
+    }
+    editorScroll = std::clamp(editorScroll, 0, editorScrollMax);
+    return view - 3 * EditorLine;
+}
+void freshLines() { // Several keys can arrive before the next frame measures the text again.
+    if (editing.empty() || edited.text != chat.draft().text) editing = wrap(chat.draft().text, std::max(60, edited.width - 30), 15);
+}
+int caretLine() {
+    int line = 0;
+    while (line + 1 < int(editing.size()) && editing[line + 1].start <= chat.draft().caret)
+        ++line;
+    return line;
+}
+// The place in a line nearest to a distance from its start.
+size_t caretAt(int index, float x) {
+    const auto &line = editing[index];
+    const auto &str = chat.draft().text;
+    size_t at = line.start, last = at;
+    while (at < line.end) {
+        auto p = str.c_str() + at;
+        const float w = glyph(SDL_StepUTF8(&p, nullptr), 15, false).advance;
+        if (x < w / 2)
+            return at;
+        x -= w;
+        last = at;
+        at = p - str.c_str();
+    }
+    // A word cut at the edge has no space there: its end already belongs to the next line.
+    return index + 1 < int(editing.size()) && editing[index + 1].start == at ? last : at;
+}
+void compose(Box b, int grown) {
+    auto &draft = chat.draft();
+    const int base = b.y + grown; // Buttons and hints stay where they are; only the box grows upwards.
     bool enabled = chat.editable();
     if (!draft.files.empty())
         fileChips({b.x, b.y - chipHeight(), b.w, chipHeight() - 6});
     bool canAttach = enabled && chat.online && chat.write;
-    micButton({b.x, b.y + 42, 36, 36});
-    Box clip{b.x, b.y + 1, 36, 36};
+    micButton({b.x, base + 42, 36, 36});
+    Box clip{b.x, base + 1, 36, 36};
     addButton(clip, ChatAttach, canAttach, clip, false);
-    editorBox = {b.x + 46, b.y, b.w - 148, 80};
+    editorBox = {b.x + 46, b.y, b.w - 148, 80 + grown};
     bool over = enabled && hit(editorBox, ChatEdit);
     surface(editorBox, 17, Glass::Well, over || chat.focused);
     int left = editorBox.x + 15, top = b.y + 19;
-    editing = wrap(draft.text, editorBox.w - 30, 15);
-    int line = 0;
-    while (line + 1 < int(editing.size()) && editing[line + 1].start <= draft.caret)
-        ++line;
-    editorLine = std::max(0, line - 2);
+    const int line = caretLine();
     if (draft.text.empty())
         text(chat.disabled && !chat.waiting() ? "Read-only session" : "Message OpenClaw…", left + 3, top, 15, dim);
-    for (int i = editorLine; i < std::min(int(editing.size()), editorLine + 3); ++i) {
-        int cy = top + (i - editorLine) * 21;
+    const SDL_Rect inside{editorBox.x + 3, editorBox.y + EditorTop - 2, editorBox.w - 6, 65 + grown};
+    SDL_SetRenderClipRect(r, &inside);
+    for (int i = editorScroll / EditorLine; i < int(editing.size()); ++i) {
+        int cy = top + i * EditorLine - editorScroll;
+        if (cy > inside.y + inside.h + EditorLine) break;
         auto &part = editing[i];
         if (chat.selectAll)
             rect({left, cy - 10, part.width, 21}, ice, 0, 75);
@@ -328,8 +384,18 @@ void compose(Box b) {
             rect({left + dx, cy - 9, 1, 19}, ice);
         }
     }
+    SDL_SetRenderClipRect(r, nullptr);
+    editorThumb = {};
+    if (editorScrollMax) {
+        const Box track{editorBox.x + editorBox.w - 11, editorBox.y + 13, 5, editorBox.h - 26};
+        const int thumb = std::max(20, track.h * track.h / (track.h + editorScrollMax));
+        editorThumb = {track.x, track.y + (track.h - thumb) * editorScroll / editorScrollMax, track.w, thumb};
+        const bool hot = editorDrag || editorBar().has(mx, my);
+        rect(track, ice, 2, 26);
+        rect(editorThumb, ice, 2, hot ? 230 : 125);
+    }
     bool stop = chat.canStop && chat.active;
-    chatButton({b.x + b.w - 92, b.y + 20, 92, 40}, stop ? ChatStop : ChatSend, stop ? "Stop" : "Send",
+    chatButton({b.x + b.w - 92, base + 20, 92, 40}, stop ? ChatStop : ChatSend, stop ? "Stop" : "Send",
                stop ? chat.online
                     : chat.sendable() && (!draft.files.empty() || draft.text.find_first_not_of(" \t\r\n") != string::npos),
                true);
@@ -342,7 +408,7 @@ void compose(Box b) {
                     : !chat.write || (chat.disabled && !chat.waiting()) ? "Read only"
                                                    : "";
     // One quiet line of words: the model first, so it never moves, then the hints or the current status.
-    const int cy = b.y + 100, right = b.x + b.w - autoReadToggle(b.x + b.w, cy) - 14;
+    const int cy = base + 100, right = b.x + b.w - autoReadToggle(b.x + b.w, cy) - 14;
     left = modelWord(left, cy, std::min(240, (right - left) / 2));
     // Labels can hide a link's destination, so show the real address before it is opened.
     const bool link = !hoverLink.empty();
@@ -364,6 +430,10 @@ void roster(int x, int l, int h) {
          : chat.notice.empty() ? "Connecting…"
                                : "Offline",
          x + 35, 150, 12, dim);
+    if (const int fresh = chat.online ? unreadChats() : 0) {
+        text(to_string(fresh) + " new", x + l - 19, 150, 12, 0xff6b74, true, 1);
+        unreadBall(x + l - 30 - measure(to_string(fresh) + " new", 12, 1), 150, 6);
+    }
     chatButton({x + 15, 173, l - 30, 39}, ChatNew, chat.creating ? "Creating…" : "+  New chat",
                chat.online && chat.write && !chat.creating && chat.pending.empty(), true);
     roster({x + 10, 222, l - 17, h - 152});
@@ -426,7 +496,8 @@ void conversations(int x, int w) {
     text(fit(row->agent + "  /  " + (chat.model.empty() ? row->model : chat.model), hx - px - 36, 12), px + 22, 139, 12, ice);
     divider(px + 20, 161, pw - 40);
     const int files = chipHeight(), card = approvalHeight(pw - 36);
-    const int bottom = s.h - 173 - files - card;
+    const int grown = growEditor(pw - 36 - 148, s.h - 173 - files - card - 171 - 150);
+    const int bottom = s.h - 173 - files - card - grown;
     transcript({px + 7, 171, pw - 19, bottom - 171});
     if (card)
         approvalCard({px + 18, bottom + 6, pw - 36, card - 14});
@@ -435,7 +506,31 @@ void conversations(int x, int w) {
              dim, false, 2);
     if (chat.scroll > 0)
         chatButton({end - 109, bottom - 34, 89, 30}, ChatBottom, "Latest");
-    compose({px + 18, s.h - 145, pw - 36, 115});
+    compose({px + 18, s.h - 145 - grown, pw - 36, 115 + grown}, grown);
+}
+Box editorBar() const { return editorScrollMax ? Box{editorBox.x + editorBox.w - 17, editorBox.y + 8, 17, editorBox.h - 16} : Box{}; }
+bool editorBarInput(SDL_Event &e) {
+    auto follow = [&](float y) {
+        const int span = editorBox.h - 26 - editorThumb.h;
+        if (span > 0) editorScroll = std::clamp(int(std::lround((y - editorGrab - editorBox.y - 13) * editorScrollMax / span)), 0, editorScrollMax);
+    };
+    if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN && e.button.button == SDL_BUTTON_LEFT && editorBar().has(e.button.x, e.button.y)) {
+        editorDrag = true;
+        editorGrab = editorThumb.has(editorThumb.x, e.button.y) ? int(e.button.y) - editorThumb.y : editorThumb.h / 2;
+        follow(e.button.y);
+        return true;
+    }
+    if (editorDrag && e.type == SDL_EVENT_MOUSE_MOTION) {
+        mx = e.motion.x;
+        my = e.motion.y;
+        follow(e.motion.y);
+        return true;
+    }
+    if (editorDrag && e.type == SDL_EVENT_MOUSE_BUTTON_UP) {
+        editorDrag = false;
+        return true;
+    }
+    return false;
 }
 void editDraft(string value) {
     if (!chat.editable() || value.empty())
@@ -460,6 +555,7 @@ bool chatInput(SDL_Event &e) {
     if (overlayOpen() && (e.type == SDL_EVENT_MOUSE_WHEEL || e.type == SDL_EVENT_KEY_DOWN ||
                              e.type == SDL_EVENT_TEXT_INPUT || e.type == SDL_EVENT_DROP_FILE))
         return true;
+    if (!overlayOpen() && editorBarInput(e)) return true;
     if (e.type == SDL_EVENT_DROP_FILE && e.drop.data) {
         chat.attach(chat.key, e.drop.data);
         return true;
@@ -485,6 +581,8 @@ bool chatInput(SDL_Event &e) {
         int step = std::lround(e.wheel.y * (e.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -1 : 1) * 3);
         if (rosterBox.has(mx, my))
             chat.listScroll = std::max(0, chat.listScroll - step * 20); // Upper bound is applied on draw.
+        else if (editorBox.has(mx, my) && editorScrollMax)
+            editorScroll = std::clamp(editorScroll - step * EditorLine / 2, 0, editorScrollMax);
         else if (transcriptBox.has(mx, my))
             chat.scroll = std::clamp(chat.scroll + step * 22, 0, chat.maxScroll);
         return true;
@@ -505,6 +603,7 @@ bool chatInput(SDL_Event &e) {
     }
     if (!chat.focused || !chat.editable())
         return false;
+    edited.caret = string::npos; // Any key shows the cursor again.
     auto &d = chat.draft();
     auto prev = [&]() {
         size_t p = d.caret;
@@ -554,6 +653,12 @@ bool chatInput(SDL_Event &e) {
             d.caret = p;
         } else
             d.text.erase(d.caret, next() - d.caret);
+        chat.selectAll = false;
+    } else if (k == SDLK_UP || k == SDLK_DOWN) {
+        freshLines();
+        const int line = caretLine(), to = line + (k == SDLK_UP ? -1 : 1);
+        if (to < 0 || to >= int(editing.size())) d.caret = to < 0 ? 0 : d.text.size();
+        else d.caret = caretAt(to, measure(d.text.substr(editing[line].start, d.caret - editing[line].start), 15));
         chat.selectAll = false;
     } else if (k == SDLK_LEFT || k == SDLK_RIGHT || k == SDLK_HOME || k == SDLK_END) {
         d.caret = k == SDLK_LEFT ? prev() : k == SDLK_RIGHT ? next() : k == SDLK_HOME ? 0 : d.text.size();
@@ -615,20 +720,8 @@ void activate(int a) {
         chat.focused = true;
         chat.selectAll = false;
         auto &d = chat.draft();
-        if (!editing.empty()) {
-            auto &line =
-                editing[std::clamp(editorLine + (my - editorBox.y - 8) / 21, 0, int(editing.size()) - 1)];
-            d.caret = line.start;
-            float x = editorBox.x + 15;
-            while (d.caret < line.end) {
-                auto p = d.text.c_str() + d.caret;
-                float w = glyph(SDL_StepUTF8(&p, nullptr), 15, false).advance;
-                if (mx < x + w / 2)
-                    break;
-                x += w;
-                d.caret = p - d.text.c_str();
-            }
-        }
+        freshLines();
+        d.caret = caretAt(std::clamp((my - editorBox.y - EditorTop + editorScroll) / EditorLine, 0, int(editing.size()) - 1), mx - editorBox.x - 15);
     } else
         s.act(a);
 }
@@ -639,6 +732,7 @@ bool poll() override {
     if (!s.live)
         return false;
     bool change = chat.pump();
+    acknowledge();
     change |= pollFiles();
     change |= pollPanel();
     return pollVoice() || change;

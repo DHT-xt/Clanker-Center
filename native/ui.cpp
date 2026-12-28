@@ -242,8 +242,11 @@ class Native : public UI {
             bool over = hit(b, Page + i);
             sel ? surface(b, 20, Glass::Selected, over, pressed == Page + i) : glow(b, 20, over, pressed == Page + i);
             icon(icons[i], s.compact ? 34 : 41, y + 10, 20, sel ? fg : dim);
+            if (s.compact && i == 1 && s.live && unreadChats()) unreadBall(56, y + 11, 6);
             if (!s.compact) {
                 text(nav[i], 72, y + 20, 14, sel ? 0xffffff : 0xe2e0f2, sel);
+                if (const int fresh = i == 1 && s.live ? unreadChats() : 0)
+                    unreadBall(chat.approvals.empty() ? w - 28 : w - 52, y + 20, 10, fresh);
                 if (i == 1 && s.live && !chat.approvals.empty()) {
                     rect({w - 40, y + 9, 24, 22}, accent, 11);
                     text(to_string(chat.approvals.size()), w - 28, y + 20, 12, 0x16152e, true, 2);
