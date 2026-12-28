@@ -553,7 +553,7 @@ void conversations(int x, int w) {
     auto row = chat.find(chat.key);
     // A quick load keeps the page in place; only a slow one is worth announcing.
     if (!row || (chat.loading && SDL_GetTicks() - chat.opened > 400)) {
-        image("eclipse/clanker-128", mid - 34, 83 + h / 2 - 94, 68, 68);
+        markLarge(mid, 83 + h / 2 - 142, std::min(122, h / 2 - 170));
         text(chat.loading   ? "Loading conversation…"
              : !chat.online ? "OpenClaw Gateway"
                             : "Choose a conversation",

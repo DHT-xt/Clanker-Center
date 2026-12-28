@@ -78,7 +78,7 @@ int main(int argc, char **argv) {
         auto n = chat.messages.size();
         printf("OK: live messages=%zu, scrollPx=%d, history=%d\n", n, chat.maxScroll, chat.more);
         if (chat.active) {
-            assert(view->animated() && chat.since > 0);
+            assert(view->busyView() && chat.since > 0);
             printf("OK: live run, elapsed %s\n", Native::elapsed(chat.now() - chat.since).c_str());
         }
         if (chat.more) {
@@ -151,7 +151,7 @@ int main(int argc, char **argv) {
         chat.since = chat.now() - 73000;
         view->fixedTick = 24000 + 240;
         draw("build/gateway-check/chat-pso.png");
-        assert(view->animated());
+        assert(view->busyView());
         std::vector<string> opened;
         view->openLink = [&](const string &url) { opened.push_back(url); return true; };
         auto links = view->hitLinks;
@@ -426,7 +426,7 @@ int main(int argc, char **argv) {
         chat.revision++;
         settle("local:rig.glb");
         auto &rig = view->viewers["local:rig.glb"];
-        assert(rig.model && rig.model->skinned() && rig.model->duration > .5f && view->animated());
+        assert(rig.model && rig.model->skinned() && rig.model->duration > .5f && view->busyView());
         auto still = rig.model->posed[rig.model->posed.size() - 1].position;
         view->fixedTick += 90;
         draw();
@@ -527,7 +527,7 @@ int main(int argc, char **argv) {
         chat.rows[4].active = false;
         draw();
         for (int k = 0; k < 25; ++k) view->fixedTick += 40, draw(); // Let highlights finish.
-        assert(!view->animated());
+        assert(!view->busyView());
         chat.draft().text = "Olá!";
         chat.draft().caret = 5;
         SDL_Event e{};

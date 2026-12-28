@@ -228,7 +228,7 @@ w.resize(640, 480); w.show(); app.exec()
     wait("resize", [&] { return view->pageBox.w < wide - 80 && std::abs(view->pageTexture->w - view->pixels(view->pageBox.w)) <= 1; });
     // A page at rest stops costing anything.
     settle(1200);
-    assert(!view->animated());
+    assert(!view->busyView());
     // Covered by a dialog, the page neither sees input nor keeps running.
     s.act(Search);
     settle(200);

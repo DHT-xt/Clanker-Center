@@ -72,10 +72,12 @@ int cadence() const override { // Characters move in steps; only live content ne
         return 12;
     if (s.modal == Search)
         return 120; // The cursor blinks.
+    if (!busyView() && s.page) return 66; // Only the turning mark
     return ascii() && !(s.live && s.page == AnkiPage && SDL_GetTicks() - cardMoved < 400) && !(s.page == 1 && (modelsMoving || (pageShown() && SDL_GetTicks() - pageMoved < 700))) ? 66 : 32;
 }
-bool animated() const override {
-    if (easing || s.modal == Search || (ascii() && !s.paused && !s.modal))
+bool animated() const override { return (!s.paused && !s.modal) || busyView(); } // The mark in the corner always turns.
+bool busyView() const { // Something besides the mark is moving.
+    if (easing || s.modal == Search)
         return true;
     if (s.live && s.page == AnkiPage && !s.modal && (study.state == Study::Opening || study.state == Study::Busy || (study.card && !cardTexture) || SDL_GetTicks() - cardMoved < 400))
         return true;

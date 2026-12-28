@@ -229,9 +229,9 @@ class Native : public UI {
         int w = s.side(), left = s.compact ? 10 : 17, mid = s.compact ? 44 : 119;
         surface({left, 17, w - 8, s.h - 34}, 30, Glass::Smoke);
         if (s.compact)
-            image("eclipse/clanker", 25, 33, 38, 38);
+            markSmall(44, 52, 22);
         else {
-            image("eclipse/clanker", 31, 32, 41, 41);
+            markSmall(50, 52, 23);
             text("Clanker", 77, 52, 18, fg, true);
             text("Center", 152, 52, 18, accent);
         }
@@ -411,6 +411,7 @@ class Native : public UI {
     }
 
 #include "chat_view.inc"
+#include "logo.inc"
 #include "nav.inc"
 
   public:
@@ -492,6 +493,7 @@ class Native : public UI {
         for (auto &row : chat.rows) hitKeys.push_back(row.key);
         setStyle();
         advanceSpace();
+        turnGear();
         hits.clear();
         hand = false;
         if (hitModal != s.modal) pressed = 0;

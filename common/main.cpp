@@ -27,7 +27,7 @@ int main(int argc, char **argv) try {
     must(window);
 #ifndef DEMO_B
     // The compositor may use the desktop entry instead of the SDL window icon.
-    if (auto *mark = SDL_LoadPNG("assets/eclipse/clanker-128.png")) {
+    if (auto *mark = SDL_LoadPNG("assets/ascii/clanker-256.png")) {
         SDL_SetWindowIcon(window, mark);
         SDL_DestroySurface(mark);
     }
