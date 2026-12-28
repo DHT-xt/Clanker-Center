@@ -50,6 +50,12 @@ enum {
     StudyExamples,
     StudyTrick,
     StudyPractice,
+    ChatPeekMove, // A picture over the whole window
+    ChatPeekIn,
+    ChatPeekOut,
+    ChatPeekFit,
+    ChatPeekOpen,
+    ChatPeekSave,
     ChatModelsTab = 570,
     ChatModelRetry = 573,
     ChatModelChoice = 600,
@@ -72,6 +78,12 @@ enum {
     PanelStep = 12000,
     FilePreview = 13000,
     FileSave = 14000,
+    AskFold = 14800,
+    AskSend,
+    AskSkip,
+    AskBack,
+    AskLink,
+    AskPick = 14810,
     SearchFrame = 14999,
     SearchPick = 15000
 };
@@ -90,6 +102,8 @@ string target(int a) const {
     if (a == SearchFrame) return {};
     if (a >= ChatModelChoice && a < ChatModelChoice + 40) return at(modelPickerHits, a - ChatModelChoice);
     if (a >= StudyFold && a < ChatSection) return at(hitDecks, a < StudyDeck ? a - StudyFold : a - StudyDeck);
+    if (a >= AskPick) return at(hitAsk, a - AskPick);
+    if (a >= AskFold) return askShown;
     if (a >= FileSave) return at(hitSave, a - FileSave);
     if (a >= FilePreview) return at(hitPreview, a - FilePreview);
     if (a >= PanelStep) return at(hitActivity, a - PanelStep);
@@ -116,6 +130,7 @@ static Box overlap(Box a, Box b) {
             std::max(0, std::min(a.y + a.h, b.y + b.h) - y)};
 }
 #include "activity.inc"
+#include "shapes.inc"
 #include "chat_extras.inc"
 #include "model_view.inc"
 #include "voice.inc"
@@ -227,7 +242,8 @@ void chatRow(Box b, int i, bool home, Box clip) {
              12, dim);
     if (fresh) unreadBall(b.x + b.w - (home ? 62 : 19), home ? y : y + 11, home ? 6 : 7);
     bool waiting = std::any_of(chat.approvals.begin(), chat.approvals.end(),
-                               [&](auto &a) { return a.session == row.key; });
+                               [&](auto &a) { return a.session == row.key; }) ||
+                   std::any_of(chat.questions.begin(), chat.questions.end(), [&](auto &q) { return q.session == row.key; });
     if (waiting) {
         rect({b.x + b.w - 28, (home ? y : y - 10) - 9, 18, 18}, accent, 9);
         text("!", b.x + b.w - 19, home ? y : y - 10, 13, 0x16152e, true, 2);
@@ -330,6 +346,8 @@ void recent(Box b) {
 #include "search.inc"
 #include "chat_settings.inc"
 #include "anki.inc"
+#include "questions.inc"
+#include "viewer.inc"
 static int editorWidth(int w) { return w < 430 ? w - 98 : w - 148; }
 // How much taller than three lines the message box is. It grows with the text, then scrolls.
 int growEditor(int width, int room) {
@@ -515,12 +533,13 @@ void conversations(int x, int w) {
     text(fit(row->title, hx - px - 36, 18, true), px + 22, 113, 18, fg, true);
     text(fit(row->agent + "  /  " + (chat.model.empty() ? row->model : chat.model), hx - px - 36, 12), px + 22, 139, 12, ice);
     divider(px + 20, 161, pw - 40);
-    const int files = chipHeight(), card = approvalHeight(pw - 36);
+    const int files = chipHeight(), asked = questionHeight(pw - 36), card = approvalHeight(pw - 36) + asked;
     const int grown = growEditor(editorWidth(pw - 36), s.h - 173 - files - card - 171 - 150);
     const int bottom = s.h - 173 - files - card - grown;
     transcript({px + 7, 171, pw - 19, bottom - 171});
-    if (card)
-        approvalCard({px + 18, bottom + 6, pw - 36, card - 14});
+    if (asked) questionCard({px + 18, bottom + 6 + card - asked, pw - 36, asked - 14});
+    if (card > asked)
+        approvalCard({px + 18, bottom + 6, pw - 36, card - asked - 14});
     if (blocks.empty() && !working() && !chat.waiting())
         text(chat.more ? "Load earlier messages above." : "Start the conversation below.", mid, s.h / 2, 15,
              dim, false, 2);
@@ -705,7 +724,7 @@ void activate(int a) {
         closeOverlays();
         return s.act(a);
     }
-    if (studyAction(a) || chatSettingsAction(a) || panelAction(a) || extraAction(a))
+    if (questionAction(a) || studyAction(a) || chatSettingsAction(a) || panelAction(a) || extraAction(a))
         return;
     if (a >= ChatLink) {
         if (!openLink(pressedKey))
@@ -738,6 +757,7 @@ void activate(int a) {
             }
     } else if (a == ChatEdit) {
         chat.focused = true;
+        askFocus = false;
         chat.selectAll = false;
         auto &d = chat.draft();
         freshLines();
@@ -746,7 +766,7 @@ void activate(int a) {
         s.act(a);
 }
 bool wantsText() const override {
-    return chatOn() && (chatModelMenu ? modelTab == 0 : !overlayOpen() && (pageFocus || (chat.focused && chat.editable())));
+    return chatOn() && (chatModelMenu ? modelTab == 0 : !overlayOpen() && (pageFocus || (chat.focused && chat.editable()) || askTyping()));
 }
 bool poll() override {
     if (!s.live)
@@ -770,5 +790,10 @@ bool dismiss() override {
     }
     bool open = overlayOpen();
     closeOverlays();
+    if (!open && askFocus && chatOn()) { // Leave the question without answering it.
+        askFolded = true;
+        askFocus = false;
+        return true;
+    }
     return open;
 }

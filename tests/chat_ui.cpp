@@ -237,9 +237,13 @@ int main(int argc, char **argv) {
                 if (view->hitMedia[i] == id) return clickAction(Native::ChatMedia + int(i));
             abort();
         };
-        media("webp");
-        view->pollFiles();
+        media("webp"); // Opens here, and from there in the system's viewer
+        draw();
+        assert(view->peek.open && files.empty());
+        clickAction(Native::ChatPeekOpen);
         assert(files.size() == 1 && files[0].ends_with("sample.webp"));
+        view->dismiss();
+        draw();
         media("zip");
         assert(chat.queue.find("\"op\":\"save\"") != string::npos);
         chat.queue.clear();

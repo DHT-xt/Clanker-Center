@@ -64,6 +64,39 @@ struct Conversations {
         long long expires = 0;
         Uint64 shown = 0;
     };
+    struct Question {
+        struct Option {
+            Str label, detail, value;
+        };
+        struct Item {
+            Str id, header, text, url;
+            bool multi = false, other = false, empty = false, elsewhere = false;
+            std::vector<Option> options;
+            std::set<int> picks{};
+            Str own{};
+        };
+        Str id, session, parent, message;
+        long long expires = 0;
+        std::vector<Item> items;
+        int step = 0;
+        bool sending = false;
+        Uint64 shown = 0;
+    };
+    std::vector<Question> questions; // One at most per conversation
+    void answer(Question &q, bool skip = false) {
+        if (!online || q.sending) return;
+        Json answers = Json::object();
+        for (auto &item : q.items) {
+            Json list = Json::array();
+            for (int i : item.picks) list.push_back(item.options[i].value);
+            if (auto own = trimmed(item.own); !own.empty()) list.push_back(own);
+            answers[item.id] = list;
+        }
+        q.sending = true;
+        Json m{{"op", "reply"}, {"key", key}, {"id", q.id}};
+        skip ? m["cancel"] = true : m["answers"] = answers;
+        request(m);
+    }
     std::vector<Part> live; // The reply being written, text and tool calls in order.
     static std::vector<Part> readParts(const Json &list) {
         std::vector<Part> out;
@@ -375,6 +408,7 @@ struct Conversations {
         submitted.clear();
         sentFiles.clear();
         approvals.clear();
+        questions.clear();
         modelAsked.clear();
         dictation = Quiet;
         speechId.clear();
@@ -749,6 +783,31 @@ struct Conversations {
                 approvals.push_back(std::move(a));
             return;
         }
+        if (type == "question") {
+            Question q{e.at("id"), e.at("session"), e.at("parent"), e.at("message"), e.at("expires"), {}};
+            for (auto &v : e.at("items")) {
+                Question::Item item{v.at("id"), v.at("header"), v.at("text"), v.at("url"), v.at("multi"), v.at("other"), v.at("empty"), v.at("elsewhere"), {}};
+                for (auto &o : v.at("options")) item.options.push_back({o.at("label"), o.at("detail"), o.at("value")});
+                q.items.push_back(std::move(item));
+            }
+            if (!q.items.empty() && std::none_of(questions.begin(), questions.end(), [&](auto &v) { return v.id == q.id; }))
+                questions.push_back(std::move(q));
+            return;
+        }
+        if (type == "questions") {
+            std::erase_if(questions, [&](auto &q) { return std::none_of(e.at("ids").begin(), e.at("ids").end(), [&](auto &id) { return id == q.id; }); });
+            return;
+        }
+        if (type == "question-end") {
+            std::erase_if(questions, [&](auto &q) { return q.id == e.at("id").template get<Str>(); });
+            return;
+        }
+        if (type == "question-failed") {
+            for (auto &q : questions)
+                if (q.id == e.at("id").get<Str>()) q.sending = false;
+            notice = "Your answer was not confirmed. Try again.";
+            return;
+        }
         if (type == "approval-end") {
             std::erase_if(approvals, [&](auto &a) { return a.id == e.at("id").template get<Str>(); });
             if (!e.at("applied").get<bool>())
@@ -768,6 +827,11 @@ struct Conversations {
                 sentFiles.clear();
                 revision++;
                 notice = "An attachment could not be read. Nothing was sent.";
+                return;
+            }
+            if (op == "reply") {
+                for (auto &q : questions) q.sending = false;
+                notice = "Your answer was not confirmed. Try again.";
                 return;
             }
             if (op == "decide") {

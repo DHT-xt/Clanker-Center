@@ -51,8 +51,8 @@ export async function localClient(callbacks) {
     mode: 'webchat',
     role: 'operator',
     sharedStateMode: 'read-only',
-    scopes: ['operator.read', 'operator.write', 'operator.approvals', 'operator.talk'],
-    caps: ['session-scoped-events', 'approvals', 'tool-events', 'model-selection-policy'],
+    scopes: ['operator.read', 'operator.write', 'operator.approvals', 'operator.questions', 'operator.talk'],
+    caps: ['session-scoped-events', 'approvals', 'tool-events', 'model-selection-policy', 'question-form-message'],
     requestTimeoutMs: 25000,
     ...callbacks
   });
@@ -298,6 +298,10 @@ export function step(id, name, args, state) {
   const flat = x => string(x).replace(/\s+/g, ' ').trim();
   const detail = [a.command, a.cmd, a.path, a.file_path, a.query, a.url, a.pattern, a.prompt, a.action].map(flat).find(Boolean);
   const label = flat(a.title) || flat(a.description) || actions[short.toLowerCase()] || short.replace(/_+/g, ' ') || 'Tool';
+  if (short === 'ask_user') {
+    const asked = Array.isArray(a.questions) ? a.questions.map(q => flat(q?.question)).filter(Boolean).join('   ') : flat(a.requiredAction?.instructions);
+    return {tool: {id: string(id), label: a.requiredAction ? 'Your help' : 'Question', detail: asked.replace(/[*`]/g, '').slice(0, 400), state}};
+  }
   return {tool: {id: string(id), label: label.slice(0, 160), detail: (detail ?? '').slice(0, 400), state}};
 }
 // Saved outcomes by call id. Runtimes store results as content blocks or as separate rows.
@@ -919,6 +923,37 @@ export function bridge(client, emit, files = {}) {
       expires: a.expiresAtMs
     });
   }
+  const asked = new Map(); // Pending question id -> the conversations that may answer it
+  // What the agent asks with ask_user. Every question arrives whole, and an answer names the option chosen.
+  function question(q) {
+    if (!q?.id || closed.has(q.id) || q.status !== 'pending' || !Array.isArray(q.questions)) return;
+    asked.set(q.id, [q.sessionKey, q.requesterSessionKey].filter(Boolean));
+    out({
+      type: 'question',
+      id: q.id,
+      session: string(q.sessionKey),
+      parent: string(q.requesterSessionKey),
+      message: string(q.message),
+      expires: q.expiresAtMs ?? 0,
+      items: q.questions.map(x => ({
+        id: x.questionId,
+        header: string(x.header),
+        text: string(x.question),
+        url: /^https?:\/\//i.test(x.url ?? '') ? x.url : '',
+        multi: !!x.multiSelect,
+        other: !!x.isOther || !x.options?.length,
+        empty: !!x.allowEmpty,
+        // Credentials and forms with their own controls belong in the official interface, never in a chat field.
+        elsewhere: !!(x.isSecret || x.secretStore || x.resource || (x.options ?? []).some(o => o.preview)),
+        options: (x.options ?? []).map(o => ({label: string(o.label), detail: string(o.description), value: string(o.value) || string(o.label)}))
+      }))
+    });
+  }
+  async function questions() {
+    const pending = (await call('question.list', {})).questions ?? [];
+    out({type: 'questions', ids: pending.map(q => q.id)}); // Any other card is out of date.
+    pending.forEach(question);
+  }
   async function approvals() {
     if (!approver) return;
     const lists = await Promise.all(
@@ -1114,6 +1149,20 @@ export function bridge(client, emit, files = {}) {
     }
     try {
       if (!online) throw Error('offline');
+      if (op === 'reply') { // Only from the conversation that shows the question: another one may be waiting too.
+        if (!asked.get(m.id)?.includes(key)) throw Error('question');
+        const answers = Object.fromEntries(Object.entries(m.answers ?? {}).map(([k, v]) => [k, v.map(String)]));
+        try {
+          await call('question.resolve', m.cancel ? {id: m.id, cancel: true} : {id: m.id, answers: {answers}});
+        } catch (e) {
+          out({type: 'question-failed', id: m.id});
+          await questions().catch(() => {});
+          return;
+        }
+        closed.add(m.id);
+        out({type: 'question-end', id: m.id});
+        return;
+      }
       if (op === 'decide') {
         if (!approver) throw Error('readonly');
         const result = await call('approval.resolve', {id: m.id, kind: m.kind, decision: m.decision});
@@ -1242,6 +1291,7 @@ export function bridge(client, emit, files = {}) {
       const total = Math.floor(((h.policy?.maxPayload ?? 25 * MiB) - 256 * 1024) * 3 / 4);
       limits = {image: cap?.maxImageBytes ?? limits.image, file: cap?.maxBytes ?? limits.file, total};
       approvals().catch(() => {});
+      questions().catch(() => {});
       try {
         await list(true);
         if (selected && catalog.has(selected)) await select(selected);
@@ -1272,6 +1322,14 @@ export function bridge(client, emit, files = {}) {
         else if (p.id) {
           closed.add(p.id);
           out({type: 'approval-end', id: p.id, applied: true});
+        }
+        return;
+      }
+      if (event === 'question.requested') return question(p);
+      if (event === 'question.resolved') {
+        if (p.id) {
+          closed.add(p.id);
+          out({type: 'question-end', id: p.id});
         }
         return;
       }

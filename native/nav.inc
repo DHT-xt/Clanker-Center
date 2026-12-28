@@ -118,10 +118,11 @@ void sidebarPages() {
         if (row.page == 1 && s.live) {
             const int fresh = unreadChats();
             if (s.compact && fresh) unreadBall(56, b.y + 6, 6);
-            if (!s.compact && fresh) unreadBall(chat.approvals.empty() ? cx : w - 52, cy, 10, fresh);
-            if (!s.compact && !chat.approvals.empty()) {
+            const int asks = chat.approvals.size() + chat.questions.size();
+            if (!s.compact && fresh) unreadBall(!asks ? cx : w - 52, cy, 10, fresh);
+            if (!s.compact && asks) {
                 rect({w - 40, cy - 11, 24, 22}, accent, 11);
-                text(to_string(chat.approvals.size()), cx, cy, 12, 0x16152e, true, 2);
+                text(to_string(asks), cx, cy, 12, 0x16152e, true, 2);
             }
         }
         if (s.compact || moving) {

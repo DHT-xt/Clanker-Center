@@ -6,7 +6,7 @@ struct Confirm {
     int count = 0;
     Uint64 shown = 0;
 } confirm;
-bool overlayOpen() const { return themeMenu || chatModelMenu || !menuKey.empty() || !menuSection.empty() || confirm.open || !modelFull.empty(); }
+bool overlayOpen() const { return themeMenu || chatModelMenu || !menuKey.empty() || !menuSection.empty() || confirm.open || !modelFull.empty() || peek.open; }
 void closeOverlays() {
     themeMenu = false;
     chatModelMenu = false;
@@ -14,6 +14,7 @@ void closeOverlays() {
     menuSection.clear();
     modelFull.clear();
     confirm = {};
+    if (peek.open) closePicture();
 }
 void askDelete(bool one) {
     Confirm c{true, one, one ? menuKey : menuSection, "", 0, SDL_GetTicks()};
@@ -111,8 +112,8 @@ void largeModel() {
     if (!m)
         return closeOverlays();
     shield();
-    rect({0, 0, s.w, s.h}, 0x010614, 0, 190);
-    Box b{s.side() + 28, 30, s.w - s.side() - 56, s.h - 60};
+    rect({0, 0, s.w, s.h}, ascii() ? 0x000000 : 0x010614, 0, 215);
+    Box b{32, 28, s.w - 64, s.h - 56};
     drawModel(*m, b, b);
 }
 void lookMenu() {
@@ -140,6 +141,8 @@ void overlay() {
         chatSettingsMenu();
     else if (confirm.open)
         confirmation();
+    else if (peek.open)
+        largePicture();
     else if (!modelFull.empty())
         largeModel();
     else if (!menuSection.empty())

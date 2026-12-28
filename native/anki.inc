@@ -465,11 +465,12 @@ void studyAssistant(Box b) {
         }
     }
     if (!ready) return;
-    const int card = approvalHeight(b.w - 36), grown = growEditor(editorWidth(b.w - 28), s.h - 173 - chipHeight() - card - 171 - 150);
+    const int asked = questionHeight(b.w - 24), card = approvalHeight(b.w - 36) + asked, grown = growEditor(editorWidth(b.w - 28), s.h - 173 - chipHeight() - card - 171 - 150);
     const int bottom = s.h - 173 - chipHeight() - card - grown;
     if (!blank) transcript({b.x + 3, 171, b.w - 9, bottom - 171});
     else transcriptBox = {};
-    if (card) approvalCard({b.x + 18, bottom + 6, b.w - 36, card - 14});
+    if (asked) questionCard({b.x + 12, bottom + 6 + card - asked, b.w - 24, asked - 14});
+    if (card > asked) approvalCard({b.x + 18, bottom + 6, b.w - 36, card - asked - 14});
     if (chat.scroll > 0) chatButton({b.x + b.w - 105, bottom - 34, 89, 30}, ChatBottom, "Latest");
     compose({b.x + 14, s.h - 145 - grown, b.w - 28, 115 + grown}, grown);
 }
@@ -542,7 +543,7 @@ bool studyInput(SDL_Event &e) {
         }
         return false;
     }
-    if (e.type != SDL_EVENT_KEY_DOWN || chat.focused) return false;
+    if (e.type != SDL_EVENT_KEY_DOWN || chat.focused || askTyping()) return false;
     const auto k = e.key.key;
     if (e.key.mod & SDL_KMOD_CTRL) {
         if (k == SDLK_Z && study.undo && !e.key.repeat) askStudy({{"op", "anki-undo"}});

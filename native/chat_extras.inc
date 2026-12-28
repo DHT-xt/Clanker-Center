@@ -133,24 +133,24 @@ void drawMedia(const Conversations::Media &m, Box b, Box clip) {
     if (m.model)
         return drawModel(m, b, clip);
     bool over = false;
-    if (!m.id.empty() && !m.id.starts_with("file:")) {
+    const bool local = m.id.starts_with("file:");
+    if (!m.id.empty() && (!local || (showsPicture(m) && !still(m)))) {
         hitMedia.push_back(m.id);
         over = hit(overlap(b, clip), ChatMedia + int(hitMedia.size()) - 1);
     }
     if (showsPicture(m)) {
         const int pw = pixels(b.w), ph = pixels(b.h);
-        rect({b.x - 1, b.y - 1, b.w + 2, b.h + 2}, ice, 0, over ? 170 : 60);
-        rect(b, 0x0b0d18);
+        frameFill(b, 0x0b0d18);
         if (auto p = picture(m, pw, ph)) {
-            auto d = snapped(b.x, b.y, pw, ph);
-            SDL_RenderTexture(r, p->texture, nullptr, &d);
+            framePicture(b, p->texture);
             if (still(m))
                 playBadge(b.x + b.w / 2, b.y + b.h / 2, over);
         } else
             text(fit("Loading  " + m.name, b.w - 20, 12), b.x + b.w / 2, b.y + b.h / 2, 12, dim, 0, 2);
-        if (over && !m.id.empty() && b.w >= 90 && b.h >= 44) { // Clicking the picture still opens it.
-            rect({b.x + b.w - 39, b.y + 7, 32, 32}, 0x0b0d18, 16, 215);
-            fileButtons(m.id, "none", b.x + b.w - 9, b.y + 23, clip, false);
+        frameLine(b, ice, over ? 190 : 60);
+        if (over && !local && b.w >= 90 && b.h >= 44) { // Clicking the picture still opens it.
+            hitSave.push_back(m.id);
+            if (flatTool({b.x + b.w - 42, b.y + 10, 32, 32}, "download", FileSave + int(hitSave.size()) - 1, clip)) panelHint = "Download a copy";
         }
         return;
     }
@@ -169,6 +169,14 @@ const Conversations::Media *findMedia(const string &id) const {
                 return &p.media;
     if (docMedia.id == id && !id.empty())
         return &docMedia;
+    const auto draft = chat.drafts.find(chat.key);
+    for (auto *list : {&chat.sentFiles, draft == chat.drafts.end() ? nullptr : &draft->second.files}) // Attached here, not sent or saved yet
+        for (auto &f : list ? *list : std::vector<Conversations::File>{})
+            if ("file:" + f.path == id) {
+                static thread_local Conversations::Media found;
+                found = fileMedia(f);
+                return &found;
+            }
     return nullptr;
 }
 
@@ -215,6 +223,7 @@ bool pollFiles() {
     }
     auto now = Conversations::now();
     change |= std::erase_if(chat.approvals, [&](auto &a) { return a.expires && a.expires <= now; }) > 0;
+    change |= std::erase_if(chat.questions, [&](auto &q) { return q.expires && q.expires <= now; }) > 0;
     return change;
 }
 std::function<bool(const string &)> openFile = [](const string &path) {
@@ -267,25 +276,27 @@ void fileChips(Box b) {
         x += w + gap;
         hitFiles.push_back(files[i].path);
         if (seen) {
-            rect({c.x - 1, c.y - 1, c.w + 2, c.h + 2}, ice, 0, 70);
-            rect(c, 0x0b0d18);
+            bool look = false;
+            if (showsPicture(m) && !still(m)) {
+                hitMedia.push_back(m.id);
+                look = hit(c, ChatMedia + int(hitMedia.size()) - 1);
+            }
+            frameFill(c, 0x0b0d18);
             if (showsPicture(m)) {
                 // Fill the tile without distortion: draw the whole picture, clipped to it.
                 auto [iw, ih] = pictureSize(m);
                 float k = iw > 0 && ih > 0 ? std::max(float(c.w) / iw, float(c.h) / ih) : 0;
                 int dw = k ? std::lround(iw * k) : c.w, dh = k ? std::lround(ih * k) : c.h;
                 if (auto p = picture(m, pixels(dw), pixels(dh))) {
-                    SDL_Rect area{c.x, c.y, c.w, c.h};
-                    SDL_SetRenderClipRect(r, &area);
-                    auto d = snapped(c.x + (c.w - dw) / 2, c.y + (c.h - dh) / 2, p->pw, p->ph);
-                    SDL_RenderTexture(r, p->texture, nullptr, &d);
-                    SDL_SetRenderClipRect(r, nullptr);
+                    SDL_SetTextureBlendMode(p->texture, SDL_BLENDMODE_BLEND);
+                    frameFill(c, p->texture, snapped(c.x + (c.w - dw) / 2, c.y + (c.h - dh) / 2, p->pw, p->ph), {1, 1, 1, 1});
                 } else
                     spinner(c.x + c.w / 2, c.y + c.h / 2);
                 if (files[i].video)
                     playBadge(c.x + c.w / 2, c.y + c.h / 2, false);
             } else
                 text(fit(files[i].name, w - 16, 11), c.x + 8, c.y + c.h / 2, 11, fg);
+            frameLine(c, ice, look ? 200 : 70);
             Box x{c.x + c.w - 24, c.y + 4, 20, 20};
             bool over = chat.editable() && hit(x, ChatDetach + i);
             rect(x, 0x0b0d18, 10, over ? 255 : 190);
@@ -488,6 +499,8 @@ bool extraAction(int a) {
                 showDoc(m->id, m->name);
             else if (!showsPicture(*m))
                 chat.save(m->id);
+            else if (!still(*m))
+                openPicture(Conversations::Media(*m));
             else {
                 chat.mediaOpen.push_back(m->id);
                 chat.fetchMedia(m->id);

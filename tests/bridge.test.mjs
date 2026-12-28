@@ -81,6 +81,10 @@ const adapter = bridge(
                                                 {url: '/api/file'};
           case 'sessions.files.list':
             return {root: dir, files: [{path: join(dir, 'edited.md'), kind: 'modified', missing: false}, {path: 'gone.md', kind: 'read', missing: true}]};
+          case 'question.resolve':
+            return {status: 'answered'};
+          case 'question.list':
+            return {questions: []};
           case 'progressCard.get':
             return {card: {markdown: 'Half way', steps: [{step: 'One', status: 'completed'}, {step: 'Two', status: 'in_progress'}]}};
           case 'exec.approval.list':
@@ -246,6 +250,25 @@ callbacks.onEvent({event: 'chat', payload: {sessionKey: key, state: 'final', run
 const closedAt = events.length;
 callbacks.onEvent({event: 'agent', payload: {sessionKey: key, runId: 'our-run', stream: 'tool', data: {phase: 'result', toolCallId: 'late', name: 'exec'}}});
 assert.equal(events.length, closedAt);
+// Questions from ask_user: shown whole, answered only from their own conversation, never when they want a credential.
+const ask = (id, session, more = {}) => callbacks.onEvent({event: 'question.requested', payload: {id, sessionKey: session, status: 'pending', expiresAtMs: 9e12, questions: [
+  {questionId: 'pick', header: 'Pick', question: 'Which **one**?', isOther: true, options: [{label: 'A (Recommended)', description: 'first'}, {label: 'B', value: 'b'}], ...more}]}});
+ask('q1', key);
+const card = events.at(-1);
+assert.deepEqual([card.type, card.session, card.items[0].options.map(o => o.value), card.items[0].other, card.items[0].elsewhere], ['question', key, ['A (Recommended)', 'b'], true, false]);
+ask('q2', 'agent:main:dashboard:someone-else');
+const callsBefore = calls.length;
+await command({op: 'reply', key, id: 'q2', answers: {pick: ['b']}});
+assert.equal(calls.length, callsBefore, 'a question of another conversation must not be answered from here');
+await command({op: 'reply', key, id: 'q1', answers: {pick: ['b']}});
+assert.deepEqual(calls.at(-1), ['question.resolve', {id: 'q1', answers: {answers: {pick: ['b']}}}]);
+assert.deepEqual(events.at(-1), {type: 'question-end', id: 'q1'});
+ask('q1', key); // Late echo
+assert.equal(events.at(-1).type, 'question-end');
+ask('q3', key, {isSecret: true});
+assert.ok(events.at(-1).items[0].elsewhere);
+await command({op: 'reply', key, id: 'q3', cancel: true});
+assert.deepEqual(calls.at(-1), ['question.resolve', {id: 'q3', cancel: true}]);
 // Unread replies: only the open chat's own, still current state is acknowledged, exactly as the Control UI does.
 Object.assign(rows[0], {unread: true, lastActivityAt: 50, markedUnreadAt: 7, sessionId: 'sid1'});
 await command({op: 'refresh'});

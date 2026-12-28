@@ -22,6 +22,7 @@ std::unique_ptr<ModelGpu> &gpu = modelDevice;
 std::vector<std::pair<string, Box>> viewBoxes;
 string modelFull, dragModel, activeModel;
 int dragButton = 0;
+float dragFar = 0;
 bool modelsMoving = false;
 void releaseViewer(Viewer &v) {
     if (gpu)
@@ -115,18 +116,15 @@ void drawModel(const Conversations::Media &m, Box b, Box clip) {
     if (ext == "GLB" && m.size <= 64 * 1048576)
         v.wanted = true;
     updateViewer(m.id, v);
-    rect({b.x - 1, b.y - 1, b.w + 2, b.h + 2}, ice, 0, activeModel == m.id ? 150 : 60);
-    rect(b, 0x0b0d16);
+    frameFill(b, 0x0b0d16);
     if (drawingBackdrop && modelFull == m.id)
         return; // The large view owns this frame.
     Box seen = overlap(b, clip);
+    string toolHint;
     auto tool = [&](Box t, const char *name, const char *art, bool on, bool enabled = true) {
         hitTools.push_back(string(name) + '\n' + m.id);
         int action = ChatModelTool + int(hitTools.size()) - 1;
-        bool hot = enabled && hit(overlap(t, clip), action);
-        rect(t, 0x0b0d16, 10, 150);
-        surface(t, 10, on ? Glass::Selected : Glass::Clear, hot, pressed == action);
-        icon(art, t.x + 8, t.y + 8, 16, on || hot ? fg : ice);
+        if (flatTool(t, art, action, clip, on, enabled)) toolHint = name;
     };
     if (v.model) {
         auto now = tick();
@@ -162,8 +160,7 @@ void drawModel(const Conversations::Media &m, Box b, Box clip) {
                 SDL_UpdateTexture(v.texture, nullptr, image.data(), pw * 4);
                 v.dirty = false;
             }
-            auto d = snapped(b.x, b.y, pw, ph);
-            SDL_RenderTexture(r, v.texture, nullptr, &d);
+            framePicture(b, v.texture);
         } catch (const std::exception &e) {
             releaseViewer(v);
             v.error = e.what();
@@ -176,7 +173,7 @@ void drawModel(const Conversations::Media &m, Box b, Box clip) {
             hit(seen, ChatModel + int(hitModels.size()) - 1);
             hand = before;
         }
-        int x = b.x + b.w - 42, y = b.y + 10;
+        int x = b.x + b.w - 44, y = b.y + 12;
         tool({x, y, 32, 32}, "full", full ? "close" : "expand", false);
         tool({x -= 38, y, 32, 32}, "turn", "rotate", v.turning);
         tool({x -= 38, y, 32, 32}, "wire", "cube", v.wire);
@@ -186,12 +183,15 @@ void drawModel(const Conversations::Media &m, Box b, Box clip) {
         string stats = thousands(v.model->indices.size() / 3) + " triangles   ·   " +
                        to_string(v.model->materials.size() - 1) +
                        (v.model->materials.size() == 2 ? " material" : " materials");
-        rect({b.x, b.y + b.h - 30, b.w, 30}, 0x070912, 0, 170);
+        within({b.x - 1, b.y + b.h - 30, b.w + 2, 32}, [&] { frameFill(b, 0x070912, 190); });
+        frameLine(b, ice, activeModel == m.id && !full ? 150 : 60);
+        const std::map<string, string> hints{{"full", full ? "Close" : "Open large"}, {"turn", "Turn by itself"}, {"wire", "Show the wireframe"}, {"home", "Back to the first view"}, {"play", "Play the animation"}};
         text(fit(m.name, b.w - 250, 13, true), b.x + 12, b.y + b.h - 15, 13, fg, true);
-        text(activeModel == m.id || full ? "Drag to orbit   ·   Wheel to zoom   ·   Right-drag to pan" : stats,
-             b.x + b.w - 12, b.y + b.h - 15, 11, dim, 0, 1);
+        text(!toolHint.empty() ? hints.at(toolHint) : full ? "Drag to orbit   ·   Wheel to zoom   ·   Right-drag to pan" : activeModel == m.id ? "Click to open large   ·   Drag to orbit" : stats,
+             b.x + b.w - 14, b.y + b.h - 15, 11, toolHint.empty() ? dim : fg, 0, 1);
         return;
     }
+    frameLine(b, ice, 60);
     int cx = b.x + b.w / 2, cy = b.y + b.h / 2;
     text(fit(m.name, b.w - 40, 15, true), cx, cy + 34, 15, fg, true, 2);
     if (!v.error.empty()) {
@@ -205,8 +205,8 @@ void drawModel(const Conversations::Media &m, Box b, Box clip) {
         int action = ChatModelTool + int(hitTools.size()) - 1;
         Box play{cx - 28, cy - 44, 56, 56};
         bool hot = hit(overlap(play, clip), action);
-        surface(play, 28, Glass::Ice, hot, pressed == action);
-        icon("play", cx - 11, cy - 27, 22, ink);
+        rect(play, hot ? 0xffffff : 0xdcdce6, 28);
+        icon("play", cx - 11, cy - 27, 22, 0x101018);
         text(ext + "   ·   " + bytes(m.size) + (ext == "GLB" || ext == "GLTF" ? "" : "   ·   opens a copy through Blender"), cx,
              cy + 58, 12, dim, 0, 2);
     }
@@ -247,7 +247,7 @@ void modelTool(const string &what) {
     }
 }
 bool modelInput(SDL_Event &e) {
-    if (!s.live || s.modal || s.page != 1) {
+    if (!chatOn()) {
         dragModel.clear();
         return false;
     }
@@ -261,6 +261,7 @@ bool modelInput(SDL_Event &e) {
         if (id.empty() || !viewers.contains(id))
             return false;
         dragModel = id;
+        dragFar = 0;
         dragButton = e.button.button;
         mx = e.button.x;
         my = e.button.y;
@@ -271,7 +272,12 @@ bool modelInput(SDL_Event &e) {
         return true;
     }
     if (e.type == SDL_EVENT_MOUSE_BUTTON_UP && !dragModel.empty()) {
+        const string id = dragModel;
         dragModel.clear();
+        if (dragFar < 5 && dragButton == SDL_BUTTON_LEFT && modelFull.empty()) { // A click, not a turn: open it large.
+            closeOverlays();
+            modelFull = id;
+        }
         return true;
     }
     if (e.type == SDL_EVENT_WINDOW_FOCUS_LOST)
@@ -286,6 +292,7 @@ bool modelInput(SDL_Event &e) {
         auto &v = it->second;
         auto &c = v.camera;
         float dx = e.motion.xrel, dy = e.motion.yrel;
+        dragFar += std::abs(dx) + std::abs(dy);
         mx = e.motion.x;
         my = e.motion.y;
         if (dragButton == SDL_BUTTON_LEFT && !(SDL_GetModState() & SDL_KMOD_SHIFT)) {

@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <mutex>
 #include <set>
+#include <thread>
 #include <unistd.h>
 #include <ft2build.h>
 #include FT_FREETYPE_H
@@ -437,6 +438,7 @@ class Native : public UI {
         SDL_DestroyCursor(beam);
         dropCard();
         hushCard();
+        closePicture();
         releaseSized();
         releaseSheets();
         releasePictures();
@@ -541,7 +543,7 @@ class Native : public UI {
             SDL_SetCursor(cur);
     }
     void event(SDL_Event &e) override {
-        if (navInput(e) || studyInput(e) || selectionInput(e) || panelInput(e) || modelInput(e) || chatInput(e)) return;
+        if (pictureInput(e) || navInput(e) || questionInput(e) || studyInput(e) || selectionInput(e) || panelInput(e) || modelInput(e) || chatInput(e)) return;
         if (e.type == SDL_EVENT_WINDOW_MOUSE_LEAVE) {
             mx = my = -1;
             pressed = 0;
