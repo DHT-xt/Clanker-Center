@@ -127,6 +127,17 @@ enum {
     CourseStart = 17164,
     CourseWeek = 17168,
     CourseMinutes = 17172,
+    CourseModel = 17180,
+    CourseModelPick = 17200, // Up to 17299
+    TaskTopic = 17300,
+    TaskRow = 17400,
+    TaskDate = 17900,
+    TaskPrevMonth = 17940,
+    TaskNextMonth,
+    TaskEvery,
+    TaskBack,
+    TaskResume,
+    TaskGlance = 17950,
     ProjectRow = 18000,
     PinRow = 18400,  // Attached to the project
     PinFile = 18600, // Attach it, or take it out again
@@ -154,6 +165,9 @@ string target(int a) const {
     if (a >= PinFile) return at(hitAttach, a - PinFile);
     if (a >= PinRow) return at(hitPins, a - PinRow);
     if (a >= ProjectRow) return at(hitProjects, a - ProjectRow);
+    if (a >= TaskDate && a < TaskPrevMonth) return at(hitTaskDates, a - TaskDate);
+    if (a >= TaskRow && a < TaskDate) return at(hitTasks, a - TaskRow);
+    if (a >= TaskTopic && a < TaskRow) return at(hitTaskTopics, a - TaskTopic);
     if (a >= ProfileOpen) return {};
     if (a >= UsageItem) return at(hitUsage, a - UsageItem);
     if (a >= SearchPick) return a - SearchPick < int(found.size()) ? found[a - SearchPick].key() : string{};
@@ -423,6 +437,7 @@ void recent(Box b) {
 #include "arrange.inc"
 #include "rich_text.inc"
 #include "course.inc"
+#include "tasks.inc"
 #include "panel.inc"
 #include "search.inc"
 #include "chat_settings.inc"
@@ -877,7 +892,7 @@ void activate(int a) {
         return;
     if (a == SearchFrame)
         return;
-    if (profileAction(a) || usageAction(a) || settingsAction(a) || projectAction(a) || courseAction(a)) return;
+    if (profileAction(a) || usageAction(a) || settingsAction(a) || projectAction(a) || taskAction(a) || courseAction(a)) return;
     if (a >= SearchPick) {
         const auto chosen = found[a - SearchPick];
         return openFound(chosen);
@@ -933,6 +948,8 @@ bool poll() override {
     pollFonts();
     pollPins();
     pollCourse();
+    pollTasks();
+    fileChats();
     chat.pins = [this](const Json_t &e) { pinEvent(e); };
     if (prefs.is_object() && chat.collapsed != savedFolds) savePrefs(); // Folded groups stay folded next time.
     pollModel();

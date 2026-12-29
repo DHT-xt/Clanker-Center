@@ -30,7 +30,7 @@ string studyLook;
 
 bool studying() const { return s.live && s.page == AnkiPage && !s.modal; }
 bool studyChat() const { return !study.chat.empty() && chat.key == study.chat; }
-bool chatOn() const { return s.live && !s.modal && (chatsPage() || (s.page == AnkiPage && studySide.w > 0 && studyChat()) || (s.page == CoursePage && courseSide.w > 0 && courseChat())); }
+bool chatOn() const { return s.live && !s.modal && (chatsPage() || (s.page == AnkiPage && studySide.w > 0 && studyChat()) || (courseSide.w > 0 && courseChat())); }
 bool ownsKeys() const override { return studying(); }
 static string hex(Color c) {
     char out[8];
@@ -137,6 +137,7 @@ void pollStudy() {
             askStudy({{"op", "anki-open"}});
         } else {
             askStudy({{"op", "anki-close"}});
+            deedsAsked = SDL_GetTicks() - 597000; // Its reviews count from a moment later, when the file is free.
             study.state = Study::Idle;
             study.card = study.done = false;
             study.deck.clear();
@@ -186,7 +187,7 @@ void pollStudy() {
             if (chat.online && chat.write && chat.pending.empty() && !chat.creating) {
                 study.before = chat.key;
                 study.making = true;
-                chat.newChat({}, "Anki study");
+                chat.newChat("Anki", "Anki study");
             }
         } else if (studyChat() && chat.sendable() && !chat.active) {
             auto &d = chat.draft();

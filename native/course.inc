@@ -5,7 +5,7 @@ static constexpr int CoursePage = 11;
 struct Course {
     struct Topic { string id, title, why; double hours; };
     struct Day { int n; string date, title; std::vector<string> topics, goals; bool review, ready, done; int score, total; };
-    string id, subject, chat, title, summary, error, recommend, why, span;
+    string id, subject, chat, title, summary, error, recommend, why, span, model;
     int week = 5, minutes = 40;
     std::set<string> off{};
     std::vector<Topic> topics{};
@@ -43,7 +43,7 @@ const Course *courseOf(const string &key) const {
     for (auto &c : courses) if (!key.empty() && c.chat == key) return &c;
     return nullptr;
 }
-bool inCourse() const { return s.live && s.page == CoursePage && courseNow(); }
+bool inCourse() const { return s.live && (s.page == CoursePage || (onTasks() && taskOpen)) && courseNow(); }
 bool courseChat() const { return inCourse() && !courseNow()->chat.empty() && chat.key == courseNow()->chat; }
 bool courseBusy() const { return inCourse() && (courseAsks.contains(courseId) || !courseMaking.empty() || (courseChat() && working())); }
 int coursesDue() const {
@@ -68,7 +68,7 @@ void openCourse(const string &id) {
     courseListScroll = 0;
     const auto *c = courseNow();
     const auto *d = c ? c->next() : nullptr;
-    if (c && !c->recommend.empty()) planSpan = c->recommend == "week" ? 0 : c->recommend == "month" ? 1 : 2;
+    planSpan = 3;
     showCourseDay(d ? d->n : 0);
     s.act(Page + CoursePage);
 }
@@ -99,7 +99,7 @@ void courseEvent(const Json_t &e) {
     courses.clear();
     courseToday = e.at("today");
     for (auto &v : e.at("items")) {
-        Course c{v.at("id"), v.at("subject"), v.at("chat"), v.at("title"), v.at("summary"), v.at("error"), v.at("recommend").at("span"), v.at("recommend").at("why"), v.at("span"), v.at("week"), v.at("minutes")};
+        Course c{v.at("id"), v.at("subject"), v.at("chat"), v.at("title"), v.at("summary"), v.at("error"), v.at("recommend").at("span"), v.at("recommend").at("why"), v.at("span"), v.value("model", string{}), v.at("week"), v.at("minutes")};
         for (auto &x : v.at("off")) c.off.insert(x.get<string>());
         for (auto &t : v.at("topics")) c.topics.push_back({t.at("id"), t.at("title"), t.at("why"), t.at("hours")});
         for (auto &d : v.at("days")) c.days.push_back({d.at("n"), d.at("date"), d.at("title"), d.at("topics").get<std::vector<string>>(), d.at("goals").get<std::vector<string>>(), d.at("review"), d.at("ready"), d.at("done"), d.at("score"), d.at("total")});
@@ -107,7 +107,7 @@ void courseEvent(const Json_t &e) {
     }
     const auto *c = courseNow();
     if (!c) return;
-    if (!hadPlan && !c->recommend.empty()) planSpan = c->recommend == "week" ? 0 : c->recommend == "month" ? 1 : 2;
+    if (!hadPlan && !c->recommend.empty()) planSpan = 3;
     if (!hadDays && !c->days.empty() && !courseDay && c->next() && old) showCourseDay(c->next()->n); // The plan has just arrived.
     if (courseDay && !c->day(courseDay)) showCourseDay(0);
 }
@@ -115,7 +115,7 @@ void pollCourse() {
     chat.course = [this](const Json_t &e) { courseEvent(e); };
     if (!chat.child) return void(coursesAsked = courseWatched = false);
     if (!coursesAsked) coursesAsked = true, chat.tell({{"op", "course-list"}});
-    const bool want = s.live && s.page == CoursePage;
+    const bool want = s.live && (s.page == CoursePage || onTasks());
     if (want != courseWatched) courseWatched = want, chat.tell({{"op", "course-watch"}, {"on", want}});
     if (!courseMaking.empty() && !chat.creating) { // The conversation of this subject exists now.
         if (auto *c = courseBy(courseMaking); c && chat.key != courseBefore && !chat.key.empty()) {
@@ -131,7 +131,7 @@ void pollCourse() {
         if (chat.online && chat.write && chat.pending.empty() && !chat.creating) {
             courseBefore = chat.key;
             courseMaking = courseId;
-            chat.newChat({}, "Study: " + courseNow()->subject);
+            chat.newChat("Study", "Study: " + courseNow()->subject, courseNow()->model);
         }
     } else if (courseChat() && chat.sendable() && !chat.active) {
         const string prompt = it->second;
@@ -213,27 +213,62 @@ bool chip(Box b, int action, const string &label, bool on, bool can = true) {
     return over;
 }
 // The topics, and the time to study them -----------------------------------------
-int plannerHeight(const Course &c, int w) { return 214 + (c.why.empty() ? 0 : 6 + paragraph("Recommended: " + c.why, 0, 0, w - 36, 12, dim, false)); }
+// How long it takes with the time chosen: the hours of the topics that stay, less what is done, and room for reviews.
+struct Need { double hours = 0; int days = 0; string label; };
+Need needOf(const Course &c) const {
+    Need n;
+    for (auto &t : c.topics) {
+        if (c.off.contains(t.id)) continue;
+        const auto on = [&](auto &d) { return std::ranges::contains(d.topics, t.id); };
+        const int all = std::count_if(c.days.begin(), c.days.end(), on), done = std::count_if(c.days.begin(), c.days.end(), [&](auto &d) { return d.done && on(d); });
+        n.hours += t.hours * (all ? 1. - double(done) / all : 1.);
+    }
+    if (n.hours <= 0) return n;
+    const int sessions = std::max(1, int(std::ceil(n.hours * 60 * Review15 / planMinutes)));
+    n.days = std::clamp(int(std::ceil(sessions * 7. / planWeek)), 3, 364);
+    if (n.days > 13) n.days = std::min(364, (n.days + 6) / 7 * 7);
+    n.label = n.days > 13 ? to_string(n.days / 7) + " weeks" : to_string(n.days) + " days";
+    return n;
+}
+static constexpr double Review15 = 1.15; // Reviews and the final test
+static string hoursText(double h) {
+    const int tenths = int(std::lround(h * 10));
+    return to_string(tenths / 10) + (tenths % 10 ? "." + to_string(tenths % 10) : "") + " h";
+}
+// What to say about the time chosen, and whether it is a warning.
+std::pair<string, bool> planWords(const Course &c, const Need &n) const {
+    static constexpr int length[] = {7, 30, 91};
+    static constexpr const char *name[] = {"1 week", "1 month", "3 months"};
+    if (n.hours <= 0) return {c.why.empty() ? "" : "Recommended: " + c.why, false};
+    const string pace = to_string(planWeek) + " days a week, " + (planMinutes == 60 ? "1 hour" : to_string(planMinutes) + " min") + " a day";
+    const string base = "Recommended: " + n.label + ". " + hoursText(n.hours) + " of topics and their reviews, " + pace + ".";
+    const double fits = planSpan < 3 ? length[planSpan] / 7. * planWeek * planMinutes / 60 / Review15 : 0;
+    if (planSpan < 3 && fits < n.hours * .93) return {string(name[planSpan]) + " has room for about " + hoursText(fits) + " of the " + hoursText(n.hours) + ". " + base, true};
+    if (planSpan == 3 && n.days == 364) return {"Longer than a year at " + pace + ". Study more each week, or untick topics.", true};
+    return {base, false};
+}
+int plannerHeight(const Course &c, int w) const { const auto words = planWords(c, needOf(c)).first; return 214 + (words.empty() ? 0 : 6 + int(const_cast<Native *>(this)->wrap(words, w - 36, 12).size()) * 19); }
 void planner(const Course &c, Box b) {
     divider(b.x + 6, b.y, b.w - 12);
     const bool busy = courseBusy(), can = !busy && chat.online && chat.write;
     int y = b.y + 14;
     const int left = b.x + 18, from = left + 98, gap = 8;
-    auto row = [&](const char *label, int action, const std::vector<string> &names, int now, int width) {
+    auto row = [&](const char *label, std::vector<std::pair<int, string>> names, int now, int width) { // Action and name
         text(label, left, y + 16, 13, dim);
         const int w = std::min(width, (b.x + b.w - 18 - from - gap * (int(names.size()) - 1)) / int(names.size()));
-        for (int i = 0; i < int(names.size()); ++i) chip({from + i * (w + gap), y, w, 32}, action + i, names[i], now == i, !busy);
+        for (int i = 0; i < int(names.size()); ++i) chip({from + i * (w + gap), y, w, 32}, names[i].first, names[i].second, now == names[i].first, !busy);
         y += 42;
     };
-    row("Study for", CourseSpan, {"1 week", "1 month", "3 months"}, planSpan, 118);
-    if (!c.why.empty()) {
-        static const std::map<string, string> name{{"week", "1 week"}, {"month", "1 month"}, {"quarter", "3 months"}};
-        const auto it = name.find(c.recommend);
-        y += paragraph("Recommended: " + (it == name.end() ? "" : it->second + ". ") + c.why, left, y - 4, b.w - 36, 12, ice) + 6;
-    }
-    row("Starting", CourseStart, {"Today", "Tomorrow", "Monday"}, planStart, 118);
-    row("Days a week", CourseWeek, {"3", "5", "7"}, planWeek == 3 ? 0 : planWeek == 5 ? 1 : 2, 60);
-    row("A day", CourseMinutes, {"20 min", "40 min", "1 hour"}, planMinutes == 20 ? 0 : planMinutes == 40 ? 1 : 2, 86);
+    const auto need = needOf(c);
+    const bool small = b.w < 520;
+    std::vector<std::pair<int, string>> lengths{{CourseSpan, small ? "1 wk" : "1 week"}, {CourseSpan + 1, small ? "1 mo" : "1 month"}, {CourseSpan + 2, small ? "3 mo" : "3 months"}};
+    if (need.days) lengths.insert(lengths.begin(), {CourseSpan + 3, need.label});
+    else if (planSpan == 3) planSpan = c.recommend == "week" ? 0 : c.recommend == "quarter" ? 2 : 1;
+    row("Study for", lengths, CourseSpan + planSpan, 118);
+    if (const auto [words, warn] = planWords(c, need); !words.empty()) y += paragraph(words, left, y - 4, b.w - 36, 12, warn ? 0xff9aa3 : ice) + 6;
+    row("Starting", {{CourseStart, "Today"}, {CourseStart + 1, "Tomorrow"}, {CourseStart + 2, "Monday"}}, CourseStart + planStart, 118);
+    row("Days a week", {{CourseWeek, "3"}, {CourseWeek + 1, "5"}, {CourseWeek + 2, "7"}}, CourseWeek + (planWeek - 3) / 2, 60);
+    row("A day", {{CourseMinutes, "20 min"}, {CourseMinutes + 1, "40 min"}, {CourseMinutes + 2, "1 hour"}}, CourseMinutes + planMinutes / 20 - 1, 86);
     const int left2 = std::count_if(c.topics.begin(), c.topics.end(), [&](auto &t) { return !c.off.contains(t.id); });
     const Box go{b.x + b.w - 206, y - 40, 190, 38};
     chatButton(b.w > 560 ? go : Box{b.x + b.w - 178, y - 40, 162, 38}, CourseMake, busy ? "Making the plan…" : c.days.empty() ? "Make my study plan" : "Make a new plan", can && left2 > 0, true);
@@ -353,7 +388,8 @@ void courseDayView(const Course &c, const Course::Day &d, Box b) {
     const int answered = std::count_if(lesson.picks.begin(), lesson.picks.end(), [](int v) { return v >= 0; }), all = lesson.test.size();
     string status;
     if (d.done) {
-        if (c.day(d.n + 1)) button(CourseNext, "Next day", true, true);
+        if (onTasks()) button(TaskBack, "Back to tasks", true, true);
+        else if (c.day(d.n + 1)) button(CourseNext, "Next day", true, true);
         if (d.total > d.score) button(CourseMistakes, "Explain what I missed", can, d.n == int(c.days.size()));
         button(CourseAgain, all ? "Try again" : "Not done yet", true, false);
         status = d.total ? to_string(d.score) + " of " + to_string(d.total) + " right" : "Done";
@@ -493,6 +529,7 @@ void coursePage(int x, int w) {
     const Box b{x, 83, room ? w - side - gap : w, h};
     surface(b, 25, Glass::Smoke);
     int end = b.x + b.w - 20;
+    if (onTasks()) chatButton({end - 76, 108, 76, 34}, TaskBack, "Back", true), end -= 90;
     if (!room) chatButton({end - 76, 108, 76, 34}, CourseTalk, "Chat", true), end -= 90;
     const auto *d = c.day(courseDay);
     text(fit(d ? "Day " + to_string(d->n) + "  ·  " + d->title : "Topics", end - b.x - 26, 18, true), b.x + 22, 113, 18, fg, true);
@@ -536,20 +573,26 @@ bool courseAction(int a) {
     }
     if (a >= CourseDayRow && a < CourseTopic) return showCourseDay(std::atoi(pressedKey.c_str())), courseTalk = false, true;
     if (a >= CourseRow && a < CourseDayRow) return openCourse(pressedKey), true;
-    if (a >= CourseSpan && a < CourseSpan + 3) return planSpan = a - CourseSpan, true;
+    if (a >= CourseSpan && a < CourseSpan + 4) return planSpan = a - CourseSpan, true;
     if (a >= CourseStart && a < CourseStart + 3) return planStart = a - CourseStart, true;
     if (a >= CourseWeek && a < CourseWeek + 3) return planWeek = 3 + 2 * (a - CourseWeek), true;
     if (a >= CourseMinutes && a < CourseMinutes + 3) return planMinutes = 20 * (a - CourseMinutes + 1), true;
+    if (a == CourseModel) return form.list = !form.list, form.scroll = 0, true;
+    if (a >= CourseModelPick && a < TaskTopic) {
+        const int i = a - CourseModelPick - 1;
+        form.model = i < 0 || !chat.catalog.is_object() || i >= int(chat.catalog["items"].size()) ? "" : chat.catalog["items"][i].at("id").get<string>();
+        return form.list = false, true;
+    }
     const auto *c = courseNow();
-    if (a == CourseNew) openForm({.kind = "course", .title = "New study", .note = "OpenClaw separates the topics first. You choose the time after that.", .submit = "Start", .fields = {{"What do you want to study?", "", "C++"}, {"Level or goal (optional)", "", "I know Python. I want to make games"}}});
+    if (a == CourseNew) chat.request({{"op", "models"}}), openForm({.kind = "course", .title = "New study", .note = "OpenClaw separates the topics first. You choose the time after that.", .submit = "Start", .fields = {{"What do you want to study?", "", "C++"}, {"Level or goal (optional)", "", "I know Python. I want to make games"}}});
     else if (a < CourseTopics || a > CourseTalk || !c) return false;
     else if (a == CourseTopics) askCourse("topics");
     else if (a == CourseFix) askCourse("fix");
     else if (a == CoursePlan) planning = true;
     else if (a == CourseMake) {
-        static constexpr const char *names[] = {"week", "month", "quarter"};
+        static constexpr const char *names[] = {"week", "month", "quarter", "fit"};
         planning = false;
-        askCourse("plan", {{"span", names[planSpan]}, {"start", datePlus(planStart == 0 ? 0 : planStart == 1 ? 1 : toMonday())}, {"week", planWeek}, {"minutes", planMinutes}});
+        askCourse("plan", {{"span", names[planSpan]}, {"length", needOf(*c).days}, {"start", datePlus(planStart == 0 ? 0 : planStart == 1 ? 1 : toMonday())}, {"week", planWeek}, {"minutes", planMinutes}});
     } else if (a == CoursePrepare) askCourse("day", {{"day", courseDay}});
     else if (a == CourseMistakes) askCourse("mistakes", {{"day", courseDay}}), courseTalk = true;
     else if (a == CourseCheck) tellCourse("done", {{"day", courseDay}, {"on", true}, {"answers", lesson.picks}});
@@ -559,13 +602,58 @@ bool courseAction(int a) {
     else if (a == CourseTalk) courseTalk = !courseTalk;
     return true;
 }
-void startCourse(const string &subject, const string &note) {
+// The model that will teach it. The default is whatever a new chat gets.
+int courseModels(Box b, int y) {
+    text("Model", b.x + 28, y + 10, 12, dim, true);
+    const Box field{b.x + 26, y + 22, b.w - 52, 38};
+    const bool over = hit(field, CourseModel);
+    surface(field, 12, Glass::Well, over || form.list, pressed == CourseModel);
+    struct Choice { string id, name, side; };
+    const string first = chat.catalog.is_object() ? chat.catalog.value("first", string{}) : "";
+    std::vector<Choice> list{{"", first.empty() ? "Default" : "Default  ·  " + first, "As a new chat"}};
+    if (chat.catalog.is_object()) for (auto &m : chat.catalog.at("items")) list.push_back({m.at("id"), m.at("name"), m.at("provider")});
+    for (auto &c : list) if (c.id == form.model) text(fit(c.name, field.w - 60, 14), field.x + 14, field.y + 19, 14, fg);
+    for (int k = 0; k < 5; ++k) rect({field.x + field.w - 28 + k, field.y + (form.list ? 21 - k : 17 + k), 9 - 2 * k, 1}, over ? fg : ice);
+    y += 68;
+    if (!form.list) return y;
+    constexpr int shown = 6;
+    const int most = std::max(0, int(list.size()) - shown);
+    form.scroll = std::clamp(form.scroll, 0, most);
+    for (int i = form.scroll; i < std::min(int(list.size()), form.scroll + shown); ++i) {
+        const Box row{b.x + 26, y + (i - form.scroll) * 34, b.w - 60, 32};
+        const int action = CourseModelPick + i;
+        const bool hot = hit(row, action), now = list[i].id == form.model;
+        now ? surface(row, 11, Glass::Selected, hot, pressed == action) : glow(row, 11, hot, pressed == action);
+        text(fit(list[i].name, row.w - 150, 13, now), row.x + 12, row.y + 16, 13, fg, now);
+        text(fit(list[i].side, 120, 12), row.x + row.w - 12, row.y + 16, 12, dim, 0, 1);
+    }
+    if (most) rect({b.x + b.w - 30, y + (shown * 34 - 40) * form.scroll / most, 3, 38}, ice, 1, 130);
+    if (list.size() == 1) text(chat.online ? "Reading the models…" : "OpenClaw is offline", b.x + 38, y + 50, 13, dim);
+    return y + shown * 34 + 10;
+}
+// In OpenClaw these chats stand in groups of their own. Here they already have their pages, so the groups are not shown.
+bool onlyOpenClaw(const string &section) const {
+    if (section != "category:Study" && section != "category:Anki") return false;
+    return std::none_of(chat.rows.begin(), chat.rows.end(), [&](auto &row) { return row.section == section && !courseOf(row.key); });
+}
+std::set<string> filed; // Put in their group once; moving them elsewhere in OpenClaw is respected.
+void fileChats() {
+    if (!chat.online || !chat.write || chat.rows.empty() || !prefs.is_object()) return;
+    for (auto &row : chat.rows) {
+        const char *group = courseOf(row.key) ? "Study" : row.key == study.chat && !study.chat.empty() ? "Anki" : nullptr;
+        if (!group || filed.contains(row.key) || row.pinned) continue;
+        filed.insert(row.key);
+        savePrefs();
+        if (row.category.empty()) return chat.move(string(row.key), group); // One at a time
+    }
+}
+void startCourse(const string &subject, const string &note, const string &model = {}) {
     const string id = "s" + to_string(Conversations::now());
-    chat.tell({{"op", "course-new"}, {"id", id}, {"subject", subject}, {"note", note}});
+    chat.tell({{"op", "course-new"}, {"id", id}, {"subject", subject}, {"note", note}, {"model", model}});
     openCourse(id); // Its page opens when the helper has made the folder.
 }
 bool courseInput(SDL_Event &e) {
-    if (!s.live || s.page != CoursePage || s.modal || overlayOpen()) return false;
+    if (!s.live || (s.page != CoursePage && !inCourse()) || s.modal || overlayOpen()) return false;
     if (e.type == SDL_EVENT_MOUSE_BUTTON_UP && e.button.button == SDL_BUTTON_RIGHT) {
         if (const int a = actionAt(e.button.x, e.button.y); a >= CourseRow && a < CourseDayRow) {
             const string id = target(a);
@@ -578,7 +666,7 @@ bool courseInput(SDL_Event &e) {
     }
     if (e.type != SDL_EVENT_MOUSE_WHEEL) return false;
     const int by = -int(std::lround(e.wheel.y * (e.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -1 : 1) * 66));
-    if (inCourse() && courseList.has(mx, my)) return courseListScroll = std::clamp(courseListScroll + by, 0, courseListMost), true;
+    if (!onTasks() && inCourse() && courseList.has(mx, my)) return courseListScroll = std::clamp(courseListScroll + by, 0, courseListMost), true;
     if (courseBody.has(mx, my)) return courseScroll = std::clamp(courseScroll + by, 0, courseMost), true;
     return false;
 }

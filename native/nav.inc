@@ -34,6 +34,7 @@ void loadPrefs() {
     chat.agent = get("agent", string{"main"});
     for (auto &v : get("collapsed", std::vector<string>{})) chat.collapsed.insert(v);
     savedFolds = chat.collapsed;
+    for (auto &v : get("filed", std::vector<string>{})) filed.insert(v);
     if (const auto it = prefs.find("projects"); it != prefs.end() && it->is_array())
         for (auto &v : *it) try {
                 const string home = v.value("home", v.value("group", string{}));
@@ -65,6 +66,7 @@ void savePrefs() {
     prefs["agent"] = chat.agent;
     prefs["order"] = manual;
     prefs["collapsed"] = savedFolds = chat.collapsed;
+    prefs["filed"] = filed;
     prefs["font"] = fontNames[fontPick];
     prefs["projects"] = Json_t::array();
     for (auto &p : projects) {
@@ -170,6 +172,7 @@ void sidebarPages() {
                 text(to_string(asks), cx, cy, 12, 0x16152e, true, 2);
             }
         }
+        if (row.page == TasksPage && s.live && s.compact && tasksDue()) unreadBall(56, b.y + 6, 6);
         if (row.page == ProjectsPage && s.live)
             if (const int fresh = unreadHere(true) + asksHere(true)) s.compact ? unreadBall(56, b.y + 6, 6) : unreadBall(cx, cy, 10, fresh);
         if (s.compact || moving) {
@@ -181,7 +184,9 @@ void sidebarPages() {
         } else if (row.page == CoursePage) {
             if (const int due = coursesDue()) countPill(cx, cy, to_string(due));
         } else if (row.page == AnkiPage && study.due > 0) countPill(cx, cy, study.due > 999 ? "999+" : to_string(study.due));
-        else if (row.page == 3 || (row.page == 2 && !s.live)) countPill(cx, cy, row.page == 2 ? "4" : to_string(s.todo()));
+        else if (row.page == TasksPage && s.live) {
+            if (const int due = tasksDue()) unreadBall(cx, cy, 10, due); // All topics together
+        } else if (row.page == 3 || (row.page == 2 && !s.live)) countPill(cx, cy, row.page == 2 ? "4" : to_string(s.todo()));
         if (row.child) SDL_SetRenderClipRect(r, nullptr);
     }
 }

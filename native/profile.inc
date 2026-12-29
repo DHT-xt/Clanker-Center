@@ -180,13 +180,14 @@ void profilePage(int x, int w) {
     const int left = std::clamp(w * 30 / 100, 292, 380), top = mineBox.y + 6 - mine.scroll;
     const SDL_Rect clip{mineBox.x, mineBox.y, mineBox.w, mineBox.h};
     SDL_SetRenderClipRect(r, &clip);
-    const int a = identityCard(x, mineBox.y + 6 - std::min(mine.scroll, std::max(0, 560 + 12 - mineBox.h)), left); // Stays in view while the list moves
-    const int c = connectionCards(x + left + 14, top + 44, w - left - 14) + 44;
+    const int days = streakCard(x, top, w) + 14; // What was done comes first.
+    const int a = days + identityCard(x, std::max(top + days, mineBox.y + 6 - std::max(0, 560 + 12 - mineBox.h)), left); // Stays in view while the list moves
+    const int c = days + connectionCards(x + left + 14, top + days + 44, w - left - 14) + 44;
     // Heading of the list, with the time it was read
-    text("Connections", x + left + 24, top + 20, 18, fg, true);
+    text("Connections", x + left + 24, top + days + 20, 18, fg, true);
     const string when = mine.loading ? "Reading…" : mine.at ? "Read at " + clockTime(mine.at) : "";
-    text(when, x + w - 100, top + 21, 12, dim, 0, 1);
-    mineButton({x + w - 88, top + 5, 84, 30}, ProfileRefresh, "Refresh", !mine.loading);
+    text(when, x + w - 100, top + days + 21, 12, dim, 0, 1);
+    mineButton({x + w - 88, top + days + 5, 84, 30}, ProfileRefresh, "Refresh", !mine.loading);
     SDL_SetRenderClipRect(r, nullptr);
     mine.most = std::max(0, std::max(a, c) + 12 - mineBox.h);
     mine.scroll = std::clamp(mine.scroll, 0, mine.most);

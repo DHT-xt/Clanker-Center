@@ -27,7 +27,7 @@ std::vector<int> rowsOf(const string &section) const {
     return out;
 }
 bool sectionShown(const string &id) const { // Empty groups only take room where they can be filled.
-    if (owned(id)) return false; // It lives in a project.
+    if (owned(id) || onlyOpenClaw(id)) return false; // It lives in a project, or only matters in OpenClaw.
     if (!rowsOf(id).empty()) return true;
     if (chat.view != "active") return false;
     if (carry.on && !carry.group) return id.starts_with("category:") || id == "ungrouped";

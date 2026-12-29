@@ -45,6 +45,11 @@ assert.deepEqual([course().days[0].done, course().days[0].score, course().days[0
 assert.deepEqual(JSON.parse(readFileSync(join(root, 'cpp/progress.json'), 'utf8')).done[0].missed.map(x => [x.q, x.right]), [['Q2', 'right']]);
 await run('ask', {step: 'mistakes', day: 1});
 assert.match(last('course-prompt').text, /1 of 2[\s\S]*Q2[\s\S]*I chose: x\n  Right: right/);
+// A length worked out from the hours
+await run('ask', {step: 'plan', span: 'fit', length: 70, start: '2027-01-04', week: 7, minutes: 60});
+assert.match(last('course-prompt').text, /Time: 10 weeks, from 2027-01-04 to 2027-03-14/);
+// Everything done stays on record: a repeated test too, a mistaken tick not.
+assert.deepEqual(host.record(), [{date: '2027-01-04', review: false}]);
 // Coming back late moves what is left; days done keep their date.
 day = '2027-01-10';
 await run('resume');
@@ -54,6 +59,7 @@ assert.equal(course().days[1].date, '2027-01-10');
 await run('done', {day: 2, on: true});
 await run('done', {day: 2, on: false});
 assert.equal(course().days[1].done, false);
+assert.equal(host.record().length, 1);
 await run('done', {day: 1, on: true, answers: [0]});
 assert.equal(last('course-failed').op, 'course-done');
 await host.command({op: 'course-day', id: '../../etc', day: 1});

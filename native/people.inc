@@ -159,7 +159,9 @@ struct Form {
     bool open = false, busy = false, toggle = false;
     string kind{}, key{}, title{}, note{}, toggleLabel{}, submit = "Save", picture{}, error{};
     std::vector<Field> fields{};
-    int at = 0, art = 0;
+    int at = 0, art = 0, scroll = 0;
+    bool list = false; // The models are open
+    string model{};
     size_t caret = 0;
     Uint64 typed = 0;
 } form;
@@ -176,7 +178,8 @@ void formPanel() {
     shield();
     rect({0, 0, s.w, s.h}, 0x010614, 0, 150);
     const bool art = form.kind == "agent", face = form.kind == "project";
-    const int h = 118 + int(form.fields.size()) * 68 + (form.toggleLabel.empty() ? 0 : 38) + (art ? 62 : 0) + (face ? 130 : 0) + (form.note.empty() ? 0 : 22) + 20;
+    const bool models = form.kind == "course";
+    const int h = 118 + (models ? 68 + (form.list ? 6 * 34 + 10 : 0) : 0) + int(form.fields.size()) * 68 + (form.toggleLabel.empty() ? 0 : 38) + (art ? 62 : 0) + (face ? 130 : 0) + (form.note.empty() ? 0 : 22) + 20;
     Box b = panel((s.w - 480) / 2, (s.h - h) / 2, 480, h);
     heading(form.title, b.x + 26, b.y + 34, 19);
     int y = b.y + 60;
@@ -207,6 +210,7 @@ void formPanel() {
             if (here && !form.busy && (tick() - form.typed < 500 || tick() / 530 % 2 == 0)) rect({field.x + 14 - shift + measure(before, 14), field.y + 10, 1, 18}, ice);
         });
     }
+    if (models) y = courseModels(b, y);
     if (!form.toggleLabel.empty()) {
         const Box row{b.x + 26, y, b.w - 52, 32};
         const bool over = hit(row, FormToggle);
@@ -254,9 +258,9 @@ void submitForm() {
         savePrefs();
     }
     else if (form.kind == "course") {
-        const string note = form.fields[1].value;
+        const string note = form.fields[1].value, model = form.model;
         closeOverlays();
-        return startCourse(value, note);
+        return startCourse(value, note, model);
     }
     else if (form.kind == "group-new") chat.request({{"op", "group"}, {"action", "create"}, {"value", value}, {"move", form.key}});
     else if (form.kind == "defaults") chat.request({{"op", "group"}, {"action", "defaults"}, {"name", form.key}, {"value", value}, {"worktree", form.toggle}});
@@ -265,6 +269,7 @@ void submitForm() {
 bool formInput(SDL_Event &e) {
     if (!form.open) return false;
     if (std::lock_guard lock(faceLock); !facePicked.empty()) form.picture = std::exchange(facePicked, "");
+    if (form.list && e.type == SDL_EVENT_MOUSE_WHEEL) return form.scroll = std::max(0, form.scroll - int(std::round(e.wheel.y * 2))), true;
     if (form.fields.empty() || form.busy) return e.type == SDL_EVENT_KEY_DOWN || e.type == SDL_EVENT_TEXT_INPUT;
     auto &f = form.fields[form.at];
     form.caret = std::min(form.caret, f.value.size());
@@ -370,7 +375,7 @@ std::vector<Entry> chatEntries(const Conversations::Session &row, const string &
     if (sub == "sub:group") {
         std::vector<Entry> v;
         for (auto &section : chat.sections)
-            if (section.id.starts_with("category:")) v.push_back({"group:" + category(section.id), groupLabel(section), projectOf(section.id) && projectOf(section.id)->home == section.id ? "project" : "folder"}), v.back().check = row.section == section.id;
+            if (section.id.starts_with("category:") && !onlyOpenClaw(section.id)) v.push_back({"group:" + category(section.id), groupLabel(section), projectOf(section.id) && projectOf(section.id)->home == section.id ? "project" : "folder"}), v.back().check = row.section == section.id;
         v.push_back({"group-new", "New group…", "plus"});
         v.back().rule = v.size() > 1;
         if (row.section.starts_with("category:")) v.push_back({"group:", "Remove from group", "close"});
@@ -427,7 +432,7 @@ std::vector<Entry> groupEntries(const string &sub) {
     std::vector<Entry> v;
     if (sub == "sub:add") { // Groups that are still in Conversations
         for (auto &one : chat.sections)
-            if (one.id.starts_with("category:") && !owned(one.id)) v.push_back({"take:" + one.id, one.title, "folder"});
+            if (one.id.starts_with("category:") && !owned(one.id) && !onlyOpenClaw(one.id)) v.push_back({"take:" + one.id, one.title, "folder"});
         return v;
     }
     const auto *in = projectOf(section);
@@ -437,7 +442,7 @@ std::vector<Entry> groupEntries(const string &sub) {
     }
     const bool any = std::any_of(chat.rows.begin(), chat.rows.end(), [&](auto &row) { return inSection(row, menuSection) && listed(row) && row.state == "active"; });
     if (p) {
-        const bool free = std::any_of(chat.sections.begin(), chat.sections.end(), [&](auto &one) { return one.id.starts_with("category:") && !owned(one.id); });
+        const bool free = std::any_of(chat.sections.begin(), chat.sections.end(), [&](auto &one) { return one.id.starts_with("category:") && !owned(one.id) && !onlyOpenClaw(one.id); });
         v = {{"project", "Photo, effect and title…", "palette"}, {"project-group", "New group…", "folder"}};
         v.back().rule = true;
         if (free) v.push_back({"sub:add", "Add a group from Conversations", "plus"});
@@ -637,7 +642,7 @@ void toastLine() {
     frameFill(b, ascii() ? 0x0c0c0e : base, 250);
     frameLine(b, ice, 90);
     text(fit(toast.text, w - (toast.undo.empty() ? 30 : 104), 13), b.x + 20, b.y + 20, 13, fg);
-    if (!toast.undo.empty()) chatButton({b.x + b.w - 78, b.y + 5, 70, 30}, ToastUndo, toast.undo == "open-project" ? "Open" : "Undo");
+    if (!toast.undo.empty()) chatButton({b.x + b.w - 78, b.y + 5, 70, 30}, ToastUndo, toast.undo.starts_with("open-") ? "Open" : "Undo");
     easing |= SDL_GetTicks() - toast.at > 3300;
 }
 void peopleEvent(const Json_t &e) {
@@ -711,6 +716,7 @@ bool peopleAction(int a) {
     } else if (a >= FormField && a < FormField + 4) form.at = a - FormField, form.caret = form.fields[form.at].value.size();
     else if (a == ToastUndo) {
         if (toast.undo == "restore") chat.request({{"op", "group"}, {"action", "restore"}, {"keys", toast.keys}});
+        else if (toast.undo == "open-tasks") showTasks(""), s.act(Page + TasksPage);
         else if (toast.undo == "open-project") enterProject(toast.keys[0]);
         else if (toast.undo == "wake") sessionDo(toast.keys[0], "snooze", nullptr);
         toast = {};

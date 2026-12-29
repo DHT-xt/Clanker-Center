@@ -57,6 +57,7 @@ struct State {
     string query;
     bool live = false;
     int reviews = 4;  // Below zero: not known yet
+    int tasks = -1;   // For today in a live window; below zero the examples count
     string folder;    // Where a live window keeps its preferences; checks leave it empty
     static constexpr int Pso = 0, Jupiter = 1, Ascii = 2, Looks = 3;
     static constexpr const char *lookName[] = {"PSO J318.5", "Jupiter", "ASCII Void"};
@@ -75,7 +76,7 @@ struct State {
     int side() const { return compact ? 76 : 222; }
     int todo() const { return 3 - std::count(checked.begin(), checked.end(), true); }
     string summary() const {
-        int n = todo();
+        int n = tasks < 0 ? todo() : tasks;
         return "You have " + (reviews < 0 ? "" : to_string(reviews) + (reviews == 1 ? " review" : " reviews") + " and ") +
                (n == 0 ? string("no tasks") : to_string(n) + (n == 1 ? " task" : " tasks")) + " due today.";
     }

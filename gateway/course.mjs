@@ -115,7 +115,7 @@ export function courseHost(out, root = studyFolder(), today = localDay) {
   };
   const load = id => {
     const c = JSON.parse(readFileSync(at(id, 'course.json'), 'utf8'));
-    return {subject: '', note: '', chat: '', agent: '', created: 0, start: '', span: '', week: 5, minutes: 40, off: [], done: {}, shifts: [], ...c, id};
+    return {subject: '', note: '', chat: '', agent: '', created: 0, start: '', span: '', week: 5, minutes: 40, off: [], done: {}, shifts: [], model: '', ...c, id};
   };
   const names = () => {
     try {
@@ -141,7 +141,7 @@ export function courseHost(out, root = studyFolder(), today = localDay) {
       const by = c.done[d.n] ? 0 : c.shifts.reduce((sum, s) => sum + (d.n >= s.from ? s.by : 0), 0), done = c.done[d.n];
       return {...d, date: done?.date || addDays(d.date, by), ready: existsSync(dayPath(id, d.n)), done: !!done, score: done?.score ?? 0, total: done?.total ?? 0};
     });
-    return {id, folder: at(id), subject: c.subject, note: c.note, chat: c.chat, created: c.created, start: c.start, span: c.span, week: c.week, minutes: c.minutes, off: c.off, error,
+    return {id, folder: at(id), subject: c.subject, note: c.note, chat: c.chat, model: c.model, created: c.created, start: c.start, span: c.span, week: c.week, minutes: c.minutes, off: c.off, error,
       title: p?.title || c.subject, summary: p?.summary ?? '', topics: p?.topics ?? [], recommend: p?.recommend ?? {span: '', why: ''}, days};
   }
   let last = '', timer, opened = null, openedAt = 0;
@@ -187,6 +187,20 @@ export function courseHost(out, root = studyFolder(), today = localDay) {
     save(at(id, 'course.json'), c);
     return c;
   };
+  // Everything ever done, kept apart from the subjects so that deleting one does not erase the days behind it.
+  function record() {
+    let log = {};
+    try {
+      log = JSON.parse(readFileSync(join(root, 'activity.json'), 'utf8'));
+    } catch {
+    }
+    for (const id of names()) try { // Days done before this was recorded
+      const c = load(id), p = Object.keys(c.done).length ? plan(id).plan : null;
+      for (const [n, d] of Object.entries(c.done)) if (isDate(d.date)) log[`${id}:${n}:${d.date}`] ??= {date: d.date, review: !!p?.days.find(x => x.n === +n)?.review};
+    } catch {
+    }
+    return log;
+  }
   const ops = {
     'course-list': () => all(true),
     'course-watch'(m) {
@@ -204,7 +218,7 @@ export function courseHost(out, root = studyFolder(), today = localDay) {
       const subject = line(m.subject, 160);
       if (!subject || existsSync(at(m.id))) throw Error('new');
       mkdirSync(at(m.id, 'days'), {recursive: true, mode: 0o700});
-      const c = {subject, note: text(m.note, 1000), chat: '', created: Date.now(), start: '', span: '', week: 5, minutes: 40, off: [], done: {}, shifts: []};
+      const c = {subject, note: text(m.note, 1000), chat: '', created: Date.now(), start: '', span: '', week: 5, minutes: 40, off: [], done: {}, shifts: [], model: line(m.model, 200)};
       save(at(m.id, 'course.json'), c);
       note(m.id, c);
       writeFileSync(at(m.id, 'guide.md'), guide(at(m.id)));
@@ -224,7 +238,13 @@ export function courseHost(out, root = studyFolder(), today = localDay) {
     'course-done'(m) { // With a test, the answers decide the score; without one the day is only ticked.
       if (!Number.isInteger(m.day)) throw Error('day');
       const c = change(m.id, c => {
-        if (!m.on) return void delete c.done[m.day];
+        const log = record();
+        if (!m.on) {
+          const old = c.done[m.day]; // A tick by mistake never happened. A test that was answered did, also when it is tried again.
+          if (old && !old.total) delete log[`${m.id}:${m.day}:${old.date}`];
+          delete c.done[m.day];
+          return save(join(root, 'activity.json'), log);
+        }
         const done = {date: today(), score: 0, total: 0, answers: [], missed: []};
         if (list(m.answers).length) {
           const {test} = readDay(readFileSync(dayPath(m.id, m.day), 'utf8'));
@@ -233,6 +253,8 @@ export function courseHost(out, root = studyFolder(), today = localDay) {
           done.missed = test.flatMap((t, i) => t.answer === m.answers[i] ? [] : [{q: t.q, chose: t.options[m.answers[i]] ?? '', right: t.options[t.answer]}]);
         }
         c.done[m.day] = done;
+        log[`${m.id}:${m.day}:${done.date}`] = {date: done.date, review: !!plan(m.id).plan?.days.find(d => d.n === m.day)?.review};
+        save(join(root, 'activity.json'), log);
       });
       note(m.id, c);
       all(true);
@@ -249,11 +271,14 @@ export function courseHost(out, root = studyFolder(), today = localDay) {
       writeFileSync(at(m.id, 'guide.md'), guide(folder)); // Always the current rules
       if (m.step === 'topics') ask = `${c.subject}\n\n${c.note ? c.note + '\n\n' : ''}I want to study this. Follow step 1 of ${where} and separate the topics.`;
       else if (m.step === 'plan') {
-        const span = spans[m.span] ? m.span : 'month', start = isDate(m.start) ? m.start : today(), p = plan(m.id).plan;
+        // A length worked out from the hours, or one of the fixed ones
+        const own = m.span === 'fit' && Number.isInteger(m.length) ? Math.max(3, Math.min(364, m.length)) : 0;
+        const span = own ? 'fit' : spans[m.span] ? m.span : 'month', long = own || spans[span].days, name = own ? own % 7 || own < 14 ? `${own} days` : `${own / 7} weeks` : spans[span].name;
+        const start = isDate(m.start) ? m.start : today(), p = plan(m.id).plan;
         const week = Math.max(1, Math.min(7, m.week | 0 || 5)), minutes = Math.max(10, Math.min(240, m.minutes | 0 || 40));
         change(m.id, c => Object.assign(c, {span, start, week, minutes, shifts: []}));
         const keep = (p?.topics ?? []).filter(t => !c.off.includes(t.id));
-        ask = `Follow step 2 of ${where} and make my study plan.\n\n- Time: ${spans[span].name}, from ${start} to ${addDays(start, spans[span].days - 1)}\n- ${week} days a week, ${minutes} minutes a day\n- Topics: ${keep.length === p?.topics.length ? 'all of them' : keep.map(t => t.title).join('; ')}`;
+        ask = `Follow step 2 of ${where} and make my study plan.\n\n- Time: ${name}, from ${start} to ${addDays(start, long - 1)}\n- ${week} days a week, ${minutes} minutes a day\n- Topics: ${keep.length === p?.topics.length ? 'all of them' : keep.map(t => t.title).join('; ')}`;
         if (Object.keys(c.done).length) ask += '\n- Days already done keep their number, date and file. Plan the rest around them.';
       } else if (m.step === 'day') ask = `Follow step 3 of ${where} and prepare day ${m.day | 0}.`;
       else if (m.step === 'fix') ask = `The app cannot read a file you wrote in \`${folder}\`. Check them against ${where} and correct them.`;
@@ -276,6 +301,8 @@ export function courseHost(out, root = studyFolder(), today = localDay) {
   };
   return {
     close: () => clearInterval(timer),
+    root,
+    record: () => Object.values(record()).filter(d => isDate(d?.date)),
     async command(m) {
       try {
         await ops[m.op]?.(m);

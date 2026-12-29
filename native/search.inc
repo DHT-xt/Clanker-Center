@@ -66,11 +66,13 @@ void lookUp() {
     if (s.live)
         for (auto &c : courses)
             add({"study", c.title, "", c.id});
+    if (s.live && !words.empty())
+        for (auto &t : tasksOf()) add({"task", t.title, t.date == dayNow() ? "Today" : studyDay(t.date), t.topic + '\n' + to_string(t.day)});
     if (s.live)
         for (auto &f : chat.details.files)
             add({"file", f.name, folderOf(f.path), f.id});
     for (int p = s.live ? 3 : 1; p < 7 && !words.empty(); ++p)
-        for (int i = 0; i < int(items[p].size()) && !(s.live && p == ProjectsPage); ++i)
+        for (int i = 0; i < int(items[p].size()) && !(s.live && (p == ProjectsPage || p == TasksPage)); ++i)
             add({folded(nav[p]).substr(0, 8), items[p][i].title, items[p][i].sub, "", s.rowAction(p, i)});
     for (int i = 0; i < State::Looks; ++i)
         add({"style", State::lookName[i], State::lookNote[i], "", Theme + i});
@@ -92,6 +94,8 @@ void openFound(const Found &f) {
     s.revision++;
     if (f.kind == "chat") {
         goTo(f.id);
+    } else if (f.kind == "task") {
+        openTask(f.id.substr(0, f.id.find('\n')), std::atoi(f.id.c_str() + f.id.find('\n') + 1));
     } else if (f.kind == "study") {
         openCourse(f.id);
     } else if (f.kind == "project") {
@@ -108,7 +112,7 @@ void openFound(const Found &f) {
         if (!inProject()) s.act(Page + 1);
         chat.newChat(inProject() ? category(nowProject()->home) : "");
     } else {
-        projectAction(f.action), courseAction(f.action);
+        projectAction(f.action), taskAction(f.action), courseAction(f.action);
         s.act(f.action);
     }
 }

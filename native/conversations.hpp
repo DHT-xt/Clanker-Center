@@ -555,8 +555,9 @@ struct Conversations {
         request({{"op", "select"}, {"key", key}});
     }
     std::function<void(const Json &)> usage; // Reports for the Usage page
-    std::function<void(const Json &)> course, pins; // Subjects being studied; what is attached to projects
+    std::function<void(const Json &)> activity, course, pins; // Subjects being studied; what is attached to projects
     std::function<void(const Json &)> study; // Everything about Anki goes to its page.
+    Json catalog; // The models a new conversation can start with
     void leave() { // No conversation is open.
         remember();
         key.clear(), sessionId.clear(), messages.clear(), live.clear(), stream.clear(), model.clear(), notice.clear();
@@ -567,11 +568,11 @@ struct Conversations {
         disabled = true;
         revision++;
     }
-    void newChat(const Str &category = {}, const Str &title = {}) {
+    void newChat(const Str &category = {}, const Str &title = {}, const Str &model = {}) {
         if (online && write && pending.empty() && !creating) {
             creating = true;
             notice.clear();
-            request({{"op", "new"}, {"agent", agent}, {"category", category}, {"title", title}});
+            request({{"op", "new"}, {"agent", agent}, {"category", category}, {"title", title}, {"model", model}});
         }
     }
     void older() {
@@ -620,6 +621,14 @@ struct Conversations {
         }
         if (type.starts_with("anki-")) {
             if (study) study(e);
+            return;
+        }
+        if (type == "activity") {
+            if (activity) activity(e);
+            return;
+        }
+        if (type == "models") {
+            catalog = e;
             return;
         }
         if (type.starts_with("course")) {

@@ -10,6 +10,7 @@ import {fileURLToPath, pathToFileURL} from 'node:url';
 import {execFile, execFileSync} from 'node:child_process';
 import {promisify} from 'node:util';
 import {appHost, previewBackend, programKind} from './app.mjs';
+import {activityHost} from './activity.mjs';
 import {courseHost} from './course.mjs';
 import {ankiHost} from './anki.mjs';
 import {pageHost} from './page.mjs';
@@ -408,7 +409,7 @@ export function bridge(client, emit, files = {}) {
       const text = JSON.stringify(m);
       if (lastOut.get(m.type) === text) return;
       lastOut.set(m.type, text);
-    } else if (!/^(page-|anki-|course|pins|attach|usage|profile|connections|media|model|doc|saved|speech)/.test(m.type))
+    } else if (!/^(page-|anki-|course|activity|pins|attach|usage|profile|connections|media|model|doc|saved|speech)/.test(m.type))
       lastOut.clear();
     emit(m);
   }
@@ -1090,6 +1091,9 @@ export function bridge(client, emit, files = {}) {
     await call('sessions.messages.subscribe', {key});
     if (rev === generation) await history();
   }
+  const ensureGroup = async name => { // Study and Anki file their chats in groups of OpenClaw that may not exist yet.
+    if (!groups.groups?.some(g => g.name === name)) await call('sessions.groups.create', {name}).catch(() => {});
+  };
   async function command(m) {
     const key = string(m.key), op = m.op;
     if (op.startsWith('anki-')) {
@@ -1098,6 +1102,10 @@ export function bridge(client, emit, files = {}) {
     }
     if (op.startsWith('course-')) { // Subjects being studied: folders on this computer, so this works offline too.
       await files.course?.(out).command(m);
+      return;
+    }
+    if (op === 'activity') {
+      await files.activity?.(out).command(m).catch(() => {});
       return;
     }
     if (op === 'pins') { // What is attached to the open project. The ids are valid at once; the answer says what is still there.
@@ -1291,8 +1299,15 @@ export function bridge(client, emit, files = {}) {
         await list();
         return;
       }
+      if (op === 'models') { // What a new conversation can start with
+        const inventory = await call('models.list', {view: 'configured'}), {models: list} = modelControls({}, inventory);
+        const first = inventory.models?.find(r => r.tags?.includes('default'));
+        out({type: 'models', first: string(first?.name), items: list.filter(r => r.manual && r.available).map(({id, name, provider}) => ({id, name, provider}))});
+        return;
+      }
       if (op === 'new') {
         const agent = /^[\w-]+$/.test(string(m.agent)) ? m.agent : cast.main(), key = `agent:${agent}:dashboard:${randomUUID()}`;
+        if (string(m.category)) await ensureGroup(m.category);
         // A group may have a folder of its own for new conversations.
         const wanted = string(m.category) ? (await call('sessions.groups.defaults', {}).catch(() => null))?.defaults?.find(d => d.name === m.category) : null;
         const params = {
@@ -1301,6 +1316,7 @@ export function bridge(client, emit, files = {}) {
           idempotencyKey: randomUUID(),
           ...string(m.category) ? {category: m.category} : {},
           ...string(m.title) ? {displayName: m.title} : {},
+          ...string(m.model) ? {model: m.model} : {},
           ...wanted?.cwd ? {cwd: wanted.cwd} : {},
           ...wanted?.worktree ? {worktree: true} : {}
         };
@@ -1352,6 +1368,7 @@ export function bridge(client, emit, files = {}) {
       }
       if (op === 'move' && catalog.has(key)) {
         const row = catalog.get(key);
+        if (string(m.category)) await ensureGroup(m.category);
         // Matches the Control UI: choosing a group takes the chat out of Pinned.
         await call('sessions.patch', {
           key,
@@ -1547,7 +1564,7 @@ export async function main(connect = localClient) {
   const lines = createInterface({input: process.stdin, crlfDelay: Infinity});
   let client;
   const dir = mkdtempSync(join(process.env.XDG_RUNTIME_DIR || tmpdir(), 'clanker-center-'));
-  let web, desk, study, course;
+  let web, desk, study, course, activity;
   process.on('exit', () => {
     web?.close();
     desk?.close();
@@ -1562,6 +1579,7 @@ export async function main(connect = localClient) {
     app: out => desk = appHost(dir, out),
     anki: out => study ??= ankiHost(dir, out),
     course: out => course ??= courseHost(out),
+    activity: out => activity ??= activityHost(out, () => files.course(out).record(), files.course(out).root),
     async convert(from, to) {
       const script = join(dirname(fileURLToPath(import.meta.url)), 'to_glb.py');
       await run('blender', ['-b', '--factory-startup', '--disable-autoexec', '--python-exit-code', '3', '--python', script, '--', from, to],

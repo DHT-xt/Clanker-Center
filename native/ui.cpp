@@ -248,9 +248,11 @@ class Native : public UI {
             if (ascii()) asciiWave({mid - 80, y + 32, 160, 46});
             else image(art + "badge", mid - 80, y + 37, 160, 35);
             text("Daily progress", 39, y + 105, 13, fg, true);
-            text(to_string(3 - s.todo()) + " / 3", w - 16, y + 105, 13, ice, true, 1);
+            // Live, today's share of the tasks; otherwise the three examples.
+            const int done = s.live ? int(tasksOf({}, true).size()) : 3 - s.todo(), all = s.live ? done + tasksDue() : 3;
+            text(to_string(done) + " / " + to_string(all), w - 16, y + 105, 13, ice, true, 1);
             int span = w - 55;
-            progress({39, y + 126, span, 6}, (3 - s.todo()) / 3.f);
+            progress({39, y + 126, span, 6}, all ? done / float(all) : 0);
             divider(37, s.h - 93, w - 50);
         }
         int avatarX = s.compact ? mid - 20 : 35;
@@ -268,9 +270,9 @@ class Native : public UI {
         w = edge();
         roundButton({w + 16, 22, 40, 40}, Collapse, "panel");
         if (inProject()) heading(fit(nowProject()->title, 176, 21, true), w + 72, 42, 21);
-        else if (inCourse()) heading("Study", w + 72, 42, 21);
+        else if (inCourse() && !onTasks()) heading("Study", w + 72, 42, 21);
         else heading(nav[s.page], w + 72, 42, 23);
-        if (treeRoom && projectShown > .9f) inCourse() ? courseTree() : projectTree();
+        if (treeRoom && projectShown > .9f) onTasks() ? taskTree() : inCourse() ? courseTree() : projectTree();
         searchPrompt();
     }
     void row(int p, int i, Box b, bool full) {
@@ -377,7 +379,9 @@ class Native : public UI {
             }
         }
         icon("spark", x + 27, 104, 18, accent);
-        text("WEDNESDAY, DECEMBER 23", x + 54, 113, 11, accent, true);
+        string date = s.live ? studyDay(dayNow(), true) : "Wednesday, December 23";
+        for (auto &c : date) c = std::toupper((unsigned char)c);
+        text(date, x + 54, 113, 11, accent, true);
         const string me = s.live ? userName() : "You"; // The painted lettering only exists for this name.
         if (ascii() || me != "You") text(fit("Welcome, " + me, std::min(560, width - 300), 34, true), x + 27, 152, 34, fg, true);
         else image(art + "welcome", x + 28, 132, jupiter() ? 313 : 276, jupiter() ? 45 : 39);
@@ -396,7 +400,8 @@ class Native : public UI {
         if (s.live) recentProjects({x, 306, l, height});
         else list(4, {x, 306, l, height});
         graph({x + l + 20, 306, ww - l, height});
-        list(3, {x, y, l, s.h - y - 26});
+        if (s.live) tasksCard({x, y, l, s.h - y - 26});
+        else list(3, {x, y, l, s.h - y - 26});
         Box lowerRight{x + l + 20, y, ww - l, s.h - y - 26};
         if (s.live) recent(lowerRight);
         else list(1, lowerRight);
@@ -501,6 +506,9 @@ class Native : public UI {
         hitCourses.clear();
         hitTopics.clear();
         hitDays.clear();
+        hitTaskTopics.clear();
+        hitTasks.clear();
+        hitTaskDates.clear();
         panelHint.clear();
         modelsMoving = false;
         hoverLink.clear();
@@ -527,6 +535,7 @@ class Native : public UI {
         treeRoom = treeWidth();
         if (!inProject() && s.page != 1) rosterBox = {};
         s.reviews = s.live ? study.due : 4;
+        s.tasks = s.live ? tasksDue() - tasksDue("anki") : -1; // The reviews are named on their own.
         drawingBackdrop = s.modal || overlayOpen();
         viewBoxes.clear();
         auto *previous = SDL_GetRenderTarget(r);
@@ -543,6 +552,8 @@ class Native : public UI {
             profilePage(x, w);
         else if (s.page == SettingsPage)
             settingsPage(x, w);
+        else if (onTasks())
+            tasksPage(x, w);
         else if (s.live && s.page == CoursePage)
             coursePage(x, w);
         else if (s.live && s.page == ProjectsPage)
@@ -580,7 +591,7 @@ class Native : public UI {
             SDL_SetCursor(cur);
     }
     void event(SDL_Event &e) override {
-        if (formInput(e) || menuInput(e) || pictureInput(e) || navInput(e) || questionInput(e) || studyInput(e) || usageInput(e) || profileInput(e) || projectInput(e) || courseInput(e) || arrangeInput(e) || selectionInput(e) || panelInput(e) || modelInput(e) || chatInput(e)) return;
+        if (formInput(e) || menuInput(e) || pictureInput(e) || navInput(e) || questionInput(e) || studyInput(e) || usageInput(e) || profileInput(e) || projectInput(e) || taskInput(e) || courseInput(e) || arrangeInput(e) || selectionInput(e) || panelInput(e) || modelInput(e) || chatInput(e)) return;
         if (e.type == SDL_EVENT_WINDOW_MOUSE_LEAVE) {
             mx = my = -1;
             pressed = 0;

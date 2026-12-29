@@ -55,7 +55,7 @@ void settlePins() {
         if (row.pinned) {
             const string own = "category:" + row.category;
             row.section = !row.category.empty() && owned(own) ? own : "pinned";
-        }
+        } else if (row.section == "category:Anki" && row.key == study.chat) row.section = "ungrouped"; // Only OpenClaw shows it in that group.
 }
 // Each page keeps its own open chat: a project never shows one from outside, nor the other way round.
 void followPlace() {
@@ -273,7 +273,7 @@ void recentProjects(Box b) { // On the Overview
 // The sidebar grows by this much. The side panel comes first when the window is too narrow for both.
 int treeWidth() const {
     const bool tree = inProject();
-    if (!tree && !inCourse()) return 0;
+    if (!tree && !inCourse() && !onTasks()) return 0;
     const int full = s.w - s.side() - 56, wide = std::clamp(full * 27 / 100, 244, 310), pw = full - wide, side = tree ? panelWidth(pw) : 0;
     return side && pw - side - 14 < 420 ? 0 : wide;
 }

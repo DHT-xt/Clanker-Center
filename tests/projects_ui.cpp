@@ -410,12 +410,24 @@ int main(int argc, char **argv) {
     draw("study-empty");
     press(find(Native::CourseNew));
     type("C++");
+    assert(view->chat.queue.contains("\"models\""));
+    Json many = Json::array();
+    for (const char *name : {"Opus 5.5", "Opus 5.6", "Sonnet 5.6", "Haiku 5.5", "Fable 5.2", "Fable 5", "Opus 5", "Sonnet 5"}) many.push_back({{"id", string("anthropic/") + name}, {"name", name}, {"provider", "Anthropic"}});
+    view->chat.receive({{"type", "models"}, {"first", "Opus 5.5"}, {"items", many}});
     draw("study-form");
+    press(find(Native::CourseModel)); // The default is what a new chat gets; any other can be chosen.
+    assert(view->form.list && find(Native::CourseModelPick + 2).w && !find(Native::CourseModelPick + 8).w);
+    { SDL_Event e{}; e.type = SDL_EVENT_MOUSE_WHEEL, e.wheel.y = -9, view->event(e), draw(); }
+    assert(find(Native::CourseModelPick + 8).w);
+    { SDL_Event e{}; e.type = SDL_EVENT_MOUSE_WHEEL, e.wheel.y = 9, view->event(e), draw(); }
+    draw("study-models");
+    press(find(Native::CourseModelPick + 2));
+    assert(!view->form.list && view->form.model == "anthropic/Opus 5.6");
     view->chat.queue.clear();
     press(find(Native::FormSubmit));
-    assert(view->chat.queue.contains("\"course-new\"") && view->chat.queue.contains("\"C++\""));
+    assert(view->chat.queue.contains("\"course-new\"") && view->chat.queue.contains("\"C++\"") && view->chat.queue.contains("anthropic/Opus 5.6"));
     const string id = view->courseId, talk = key("t1");
-    Json one{{"id", id}, {"folder", "/x"}, {"subject", "C++"}, {"note", ""}, {"chat", ""}, {"created", 1}, {"start", ""}, {"span", ""}, {"week", 5}, {"minutes", 40}, {"off", Json::array()}, {"error", ""}, {"title", "C++"}, {"summary", ""}, {"topics", Json::array()}, {"recommend", {{"span", ""}, {"why", ""}}}, {"days", Json::array()}};
+    Json one{{"id", id}, {"folder", "/x"}, {"subject", "C++"}, {"note", ""}, {"chat", ""}, {"model", "anthropic/Opus 5.6"}, {"created", 1}, {"start", ""}, {"span", ""}, {"week", 5}, {"minutes", 40}, {"off", Json::array()}, {"error", ""}, {"title", "C++"}, {"summary", ""}, {"topics", Json::array()}, {"recommend", {{"span", ""}, {"why", ""}}}, {"days", Json::array()}};
     auto tell = [&] { view->chat.receive({{"type", "courses"}, {"today", "2027-01-06"}, {"items", {one}}}); };
     tell();
     view->chat.receive({{"type", "course-prompt"}, {"id", id}, {"text", "C++ please"}});
@@ -423,7 +435,7 @@ int main(int argc, char **argv) {
     rest(400);
     assert(view->inCourse() && view->courseBusy() && view->chat.key.empty()); // No other chat shows here.
     view->pollCourse(); // Asks for a conversation of its own, then says it there.
-    assert(view->courseMaking == id && view->chat.queue.contains("Study: C++"));
+    assert(view->courseMaking == id && view->chat.queue.contains("Study: C++") && view->chat.queue.contains("\"category\":\"Study\"") && view->chat.queue.contains("\"model\":\"anthropic/Opus 5.6\""));
     rows.push_back(row("t1", "Study: C++", "ungrouped", 0));
     list();
     view->chat.receive({{"type", "created"}, {"key", talk}});
@@ -443,7 +455,16 @@ int main(int argc, char **argv) {
     one["topics"] = {{{"id", "a"}, {"title", "Types and variables"}, {"why", "Everything else stands on how values are stored."}, {"hours", 2}}, {{"id", "b"}, {"title", "Functions and scope"}, {"why", "Splitting work into small pieces keeps programs readable."}, {"hours", 3}}, {{"id", "c"}, {"title", "Pointers and references"}, {"why", "They explain how memory is shared, and where most early mistakes come from."}, {"hours", 5}}, {{"id", "d"}, {"title", "Classes and lifetime"}, {"why", "Objects that clean up after themselves are the heart of modern C++."}, {"hours", 6}}, {{"id", "e"}, {"title", "Smart pointers"}, {"why", "Ownership becomes visible in the type."}, {"hours", 3}}, {{"id", "f"}, {"title", "Templates"}, {"why", "One piece of code for many types."}, {"hours", 4.5}}};
     one["recommend"] = {{"span", "month"}, {"why", "About 24 hours of work fits four weeks with room for review."}};
     tell();
-    assert(view->planSpan == 1);
+    // The time it takes follows the days a week, the time a day and the topics that stay.
+    assert(view->planSpan == 3 && view->needOf(*view->courseNow()).label == "9 weeks"); // 23.5 h and reviews are 41 sessions of 40 min, five a week
+    draw();
+    press(find(Native::CourseWeek + 2)), press(find(Native::CourseMinutes + 2));
+    assert(view->needOf(*view->courseNow()).label == "4 weeks" && !view->planWords(*view->courseNow(), view->needOf(*view->courseNow())).second);
+    press(find(Native::CourseSpan)); // A week cannot hold it, and that is said.
+    assert(view->planWords(*view->courseNow(), view->needOf(*view->courseNow())).second);
+    move(-1, -1), draw("study-short");
+    press(find(Native::CourseSpan + 3));
+    press(find(Native::CourseWeek + 1)), press(find(Native::CourseMinutes + 1));
     auto topic = [&](const string &what) { for (size_t i = 0; i < view->hitTopics.size(); ++i) if (view->hitTopics[i] == what) return find(Native::CourseTopic + int(i)); return Box{}; };
     move(-1, -1), draw();
     view->chat.queue.clear();
@@ -512,6 +533,79 @@ int main(int argc, char **argv) {
     draw();
     assert(view->inCourse() && view->chat.key == talk);
     say(words, false);
+    // Tasks: what Study and Anki ask for. Each topic has its own ball, the menu adds them up.
+    view->chat.activity = [&](const Json &e) { view->activityEvent(e); };
+    Json two = one;
+    two["id"] = "s2", two["chat"] = "", two["title"] = "Japanese grammar";
+    const char *when[] = {"2027-01-05", "2027-01-07", "2027-01-08", "2027-01-09", "2027-01-12", "2027-01-25"}, *what[] = {"Particles wa and ga", "Verb groups", "Te-form", "Counting things", "Review: particles", "Casual speech"};
+    two["days"] = Json::array();
+    for (int i = 0; i < 6; ++i) two["days"].push_back({{"n", i + 1}, {"date", when[i]}, {"title", what[i]}, {"topics", Json::array()}, {"goals", Json::array()}, {"review", i == 4}, {"ready", true}, {"done", false}, {"score", 0}, {"total", 0}});
+    auto both = [&] { view->chat.receive({{"type", "courses"}, {"today", "2027-01-08"}, {"items", {one, two}}}); };
+    both();
+    view->study.due = 499, view->study.state = Native::Study::Idle;
+    assert(view->tasksDue("s2") == 3 && view->tasksDue(id) == 1 && view->tasksDue("anki") == 1 && view->tasksDue() == 5);
+    s.page = 0, rest(60);
+    assert(s.tasks == 4 && s.summary().contains("499 reviews and 4 tasks"));
+    for (int look = 0; look < State::Looks; ++look) s.theme = look, rest(150), draw("tasks-home-" + to_string(look));
+    s.theme = State::Ascii;
+    press(find(Page + Native::TasksPage));
+    rest(400);
+    assert(view->onTasks() && !view->taskOpen && !view->inCourse());
+    auto topicRow = [&](const string &id) { for (size_t i = 0; i < view->hitTaskTopics.size(); ++i) if (view->hitTaskTopics[i] == id) return find(Native::TaskTopic + int(i)); return Box{}; };
+    auto taskRow = [&](const string &id) { for (size_t i = 0; i < view->hitTasks.size(); ++i) if (view->hitTasks[i] == id) return find(Native::TaskRow + int(i)); return Box{}; };
+    auto dateBox = [&](const string &id) { for (size_t i = 0; i < view->hitTaskDates.size(); ++i) if (view->hitTaskDates[i] == id) return find(Native::TaskDate + int(i)); return Box{}; };
+    assert(topicRow("s2").w && topicRow(id).w && topicRow("anki").w && taskRow("anki\n0").w && taskRow("s2\n1").w);
+    move(-1, -1);
+    for (int look = 0; look < State::Looks; ++look) s.theme = look, rest(200), draw("tasks-" + to_string(look));
+    press(topicRow("s2"));
+    assert(!taskRow("anki\n0").w && taskRow("s2\n3").w && find(Native::TaskResume).w);
+    press(dateBox("2027-01-12")); // The calendar narrows the list to a day.
+    assert(view->taskDate == "2027-01-12" && taskRow("s2\n5").w && !taskRow("s2\n3").w);
+    draw("tasks-date");
+    press(find(Native::TaskNextMonth));
+    assert(!dateBox("2027-01-12").w && dateBox("2027-02-12").w);
+    press(find(Native::TaskPrevMonth));
+    press(topicRow(id));
+    view->chat.queue.clear();
+    press(taskRow(id + "\n4")); // Answered right here
+    assert(view->onTasks() && view->taskOpen && view->inCourse() && view->courseDay == 4 && view->chat.queue.contains("\"course-day\""));
+    draw();
+    assert(view->chat.key == talk);
+    day["day"] = 4, day["answers"] = Json::array(), view->chat.receive(day);
+    rest(60), draw("tasks-answer");
+    one["days"][3]["done"] = true, one["days"][3]["score"] = 2, one["days"][3]["total"] = 2, both();
+    day["answers"] = {1, 1}, view->chat.receive(day), draw();
+    assert(view->tasksDue() == 4 && view->tasksOf({}, true).size() == 1);
+    press(find(Native::TaskBack));
+    draw();
+    assert(view->onTasks() && !view->taskOpen);
+    s.w = 1120, s.h = 780, rest(200), draw("tasks-small");
+    s.w = std::lround(W / k), s.h = std::lround(H / k);
+    // The day is announced once.
+    view->toast = {}, view->deeds.known = true, view->pollTasks();
+    assert(view->toast.text == "4 tasks for today, 1 for tomorrow");
+    view->toast = {}, view->pollTasks();
+    assert(view->toast.text.empty());
+    // In OpenClaw the chats of Study and Anki get groups; here nothing changes.
+    view->study.chat = key("o2"), view->filed.clear(), view->chat.queue.clear();
+    view->fileChats(), view->fileChats(), view->fileChats();
+    assert(view->chat.queue.contains("\"category\":\"Study\"") && view->chat.queue.contains("\"category\":\"Anki\"") && view->filed.size() == 2);
+    for (auto &v : rows) if (v["key"] == talk) v["section"] = "category:Study", v["category"] = "Study"; else if (v["key"] == key("o2")) v["section"] = "category:Anki", v["category"] = "Anki";
+    groups.push_back({{"id", "category:Study"}, {"title", "Study"}}), groups.push_back({{"id", "category:Anki"}, {"title", "Anki"}});
+    list();
+    press(find(Page + 1)), draw(), history(), draw();
+    assert(!head("category:Study").w && !head("category:Anki").w && chatBox("o2").w && !chatBox("t1").w);
+    // The profile opens with a year of days.
+    Json days = Json::array();
+    for (int i = 0; i < 360; ++i) if (i < 6 || (i * 7919) % 11 < 4) days.push_back({{"date", view->dateAdd("2027-01-08", -i)}, {"study", i % 3 == 0}, {"reviews", i % 5 == 0}, {"cards", i % 4 ? (i * 37) % 160 + 1 : 0}});
+    view->chat.receive({{"type", "activity"}, {"today", "2027-01-08"}, {"streak", 6}, {"best", 12}, {"total", 214}, {"active", 133}, {"days", days}, {"anki", {{"found", true}, {"fresh", true}, {"waiting", 499}}}});
+    s.page = Native::ProfilePage;
+    draw();
+    move(view->mineBox.x + 700, view->mineBox.y + 170);
+    draw();
+    assert(view->usageHint.contains("\n"));
+    move(-1, -1);
+    for (int look = 0; look < State::Looks; ++look) s.theme = look, rest(200), draw("streak-" + to_string(look));
     press(find(Page + Native::CoursePage));
     assert(!view->inCourse());
     for (int look = 0; look < State::Looks; ++look) s.theme = look, rest(200), draw("study-list-" + to_string(look));
@@ -521,7 +615,7 @@ int main(int argc, char **argv) {
     view->chat.queue.clear();
     press(find(Native::ChatConfirm));
     assert(view->chat.queue.contains("\"course-delete\"") && view->chat.queue.contains(id));
-    puts("OK: folded groups, projects from groups, photo and effects, overview, tree, chats, drag, panel, search, relaunch, corner menu, settings, fonts, groups and apps in projects, study");
+    puts("OK: folded groups, projects from groups, photo and effects, overview, tree, chats, drag, panel, search, relaunch, corner menu, settings, fonts, groups and apps in projects, study, tasks, streak");
     view.reset();
     SDL_DestroyTexture(canvas);
     SDL_DestroyRenderer(r);
