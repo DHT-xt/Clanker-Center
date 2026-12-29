@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 
+import {existsSync} from 'node:fs';
 import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -433,6 +434,8 @@ rows.splice(rows.findIndex(r => r.key.endsWith('in-group')), 1);
 await writeFile(join(dir, 'wave.html'), '<h1>Wave</h1>');
 await command({op: 'pins', paths: [join(dir, 'wave.html'), join(dir, 'gone.html'), 'relative.html']});
 assert.deepEqual(events.at(-1), {type: 'pins', items: [{path: join(dir, 'wave.html'), lost: false, view: 'html'}, {path: join(dir, 'gone.html'), lost: true, view: 'none'}]});
+await command({op: 'attach', id: 'art-url', to: 'project:1', folder: 'projects/files'}); // Never into the current folder
+assert.ok(events.at(-1).type === 'attach-failed' && !existsSync('projects/files'));
 await command({op: 'attach', id: 'local:' + join(dir, 'wave.html'), to: 'project:1', folder: join(dir, 'kept')});
 assert.deepEqual(events.at(-1), {type: 'attached', id: 'local:' + join(dir, 'wave.html'), to: 'project:1', path: join(dir, 'wave.html'), name: 'wave.html', view: 'html'});
 for (const name of ['notes.txt', 'notes (1).txt']) {

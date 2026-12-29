@@ -382,9 +382,13 @@ class Native : public UI {
         string date = s.live ? studyDay(dayNow(), true) : "Wednesday, December 23";
         for (auto &c : date) c = std::toupper((unsigned char)c);
         text(date, x + 54, 113, 11, accent, true);
-        const string me = s.live ? userName() : "You"; // The painted lettering only exists for this name.
-        if (ascii() || me != "You") text(fit("Welcome, " + me, std::min(560, width - 300), 34, true), x + 27, 152, 34, fg, true);
-        else image(art + "welcome", x + 28, 132, jupiter() ? 313 : 276, jupiter() ? 45 : 39);
+        // Only the word is painted. The name is whatever this person is called, and never part of the program.
+        const string me = s.live ? userName() : "You", name = me == "You" ? "" : ", " + me;
+        if (ascii()) text(fit("Welcome" + name, std::min(560, width - 300), 34, true), x + 27, 152, 34, fg, true);
+        else {
+            image(art + "welcome", x + 28, 132, jupiter() ? 313 : 276, jupiter() ? 45 : 39);
+            if (!name.empty()) heading(fit(name, std::min(400, width - 460), 34, true), x + (jupiter() ? 192 : 174), 150, 34);
+        }
         text(s.summary(), x + 28, 191, 15, 0xe0e1f1);
         primary(x + 28, 218, "Start review", Review, 164);
         Box pause{x + 204, 218, 40, 40};

@@ -203,7 +203,8 @@ bool searchInput(SDL_Event &e) override {
     return true;
 }
 int promptText(int x, int cy, int size) {
-    for (auto [part, color] : {std::pair{"you@clanker", ice}, {":", dim}, {"~", accent}, {"$ ", dim}}) {
+    const string who = shortName() + "@clanker";
+    for (auto [part, color] : {std::pair{who.c_str(), ice}, {":", dim}, {"~", accent}, {"$ ", dim}}) {
         text(part, x, cy, size, color, 3);
         x += measure(part, size, 3);
     }

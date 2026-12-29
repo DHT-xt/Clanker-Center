@@ -6,3 +6,18 @@
 /previews/
 # Archives from before this repository; kept on disk only
 /snapshots/
+# Shortcuts with the full path of this folder, written by tools/desktop-entries.sh
+/*.desktop
+# Portraits, should one ever land in the project root
+/face-*
+# Keys, local settings, logs and caches
+.env
+.env.*
+*.pem
+*.key
+*.log
+__pycache__/
+# Anki collections and decks
+*.anki2
+*.apkg
+*.colpkg

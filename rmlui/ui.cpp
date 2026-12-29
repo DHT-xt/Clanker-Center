@@ -37,7 +37,7 @@ class Markup final : public UI, public Rml::EventListener {
             out += div(i == s.page ? "nav selected" : "nav", line, Page + i);
         }
         return out + div("profile flex",
-                         div("avatar", div("caption", "M")) +
+                         div("avatar", div("caption", "Y")) +
                              (s.compact ? ""
                                         : div("user",
                                               div("strong", "You") + div("small", "Personal workspace"))));

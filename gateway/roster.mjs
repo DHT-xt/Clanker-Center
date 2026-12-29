@@ -1,8 +1,10 @@
 // Who is who, and the right-click menus of a conversation and a group: the same Gateway calls as the Control UI.
 import {createHash} from 'node:crypto';
 import {execFile} from 'node:child_process';
-import {readFile, rm, stat, writeFile} from 'node:fs/promises';
-import {join} from 'node:path';
+import {mkdir, readFile, rm, stat} from 'node:fs/promises';
+import {basename, join} from 'node:path';
+
+import {keep} from './profile.mjs';
 
 const text = v => typeof v === 'string' ? v : '';
 const colors = ['red', 'blue', 'green', 'yellow', 'purple', 'orange', 'pink', 'cyan'];
@@ -38,7 +40,7 @@ export function rosterHost({call, out, dir, picture, admin, origin = () => '', m
     try {
       const data = /^data:image\/[\w.+-]+;base64,/.test(source) ? Buffer.from(source.slice(source.indexOf(',') + 1), 'base64') : source.startsWith('/') ? await picture(source) : null;
       if (!data?.length || data.length > 8 << 20) return '';
-      await writeFile(path, data, {mode: 0o600});
+      keep(dir, basename(path), data);
     } catch {
       return '';
     }
@@ -145,6 +147,7 @@ export function rosterHost({call, out, dir, picture, admin, origin = () => '', m
       const info = await stat(m.picture);
       if (!info.isFile() || info.size > 32 << 20) throw Error('That picture is too large.');
       const small = join(dir, 'new-face.png');
+      await mkdir(dir, {recursive: true, mode: 0o700});
       await new Promise((ok, no) => execFile('ffmpeg', ['-v', 'error', '-y', '-protocol_whitelist', 'file', '-i', 'file:' + m.picture, '-frames:v', '1', '-vf', "crop='min(iw,ih)':'min(iw,ih)',scale=192:192:flags=lanczos", small], {timeout: 20000}, e => e ? no(Error('That file is not a picture.')) : ok()));
       avatar = 'data:image/png;base64,' + (await readFile(small)).toString('base64');
       await rm(small, {force: true});

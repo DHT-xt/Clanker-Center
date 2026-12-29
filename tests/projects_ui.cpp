@@ -38,7 +38,7 @@ int main(int argc, char **argv) {
         view->chat.cast = [&](const Json &e) { view->peopleEvent(e); };
         view->chat.pins = [&](const Json &e) { view->pinEvent(e); };
         list();
-        view->chat.receive({{"type", "people"}, {"agents", {{{"id", "main"}, {"name", "Clanker"}, {"emoji", ""}, {"face", argv[1]}}}}, {"me", {{"id", "me"}, {"name", "You"}, {"face", argv[1]}}}, {"main", "main"}, {"origin", "http://127.0.0.1:18789"}});
+        view->chat.receive({{"type", "people"}, {"agents", {{{"id", "main"}, {"name", "Clanker"}, {"emoji", ""}, {"face", argv[1]}}}}, {"me", {{"id", "me"}, {"name", "Nina"}, {"theirName", "Nina"}, {"face", argv[1]}}}, {"main", "main"}, {"origin", "http://127.0.0.1:18789"}});
     };
     auto draw = [&](const string &name = {}) {
         SDL_SetRenderTarget(r, canvas), SDL_SetRenderScale(r, k, k), SDL_SetRenderDrawColor(r, 13, 16, 23, 255), SDL_RenderClear(r);

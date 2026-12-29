@@ -53,9 +53,7 @@ void cornerTree() {
         text(list[i].label, row.x + 26, cy, 14, over ? 0xffffff : fg, 3);
         text(list[i].note, row.x + row.w - 10, cy, 11, dim, 3, 1);
     }
-    string who = folded(userName());
-    who = who.substr(0, std::min(who.find(' '), size_t(14)));
-    const string prompt = who + "@clanker ~ $ ";
+    const string prompt = shortName() + "@clanker ~ $ ";
     text(prompt, b.x + 18, base, 13, dim, 3);
     const int at = b.x + 18 + measure(prompt, 13, 3);
     text(typed, at, base, 13, fg, 3);

@@ -2,8 +2,8 @@
 import assert from 'node:assert/strict';
 import {execFileSync, spawnSync} from 'node:child_process';
 import {existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync} from 'node:fs';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {homedir, tmpdir} from 'node:os';
+import {dirname, join} from 'node:path';
 
 import {describe, gitState, privateFolder, profileHost} from '../gateway/profile.mjs';
 import {rosterHost, sectionOrder} from '../gateway/roster.mjs';
@@ -11,7 +11,10 @@ import {rosterHost, sectionOrder} from '../gateway/roster.mjs';
 // This project: ignored, nothing tracked, nothing in history, and a forced add is refused by the hook.
 assert.ok(!process.env.CLANKER_PRIVATE && privateFolder() === join(process.cwd(), 'private'));
 assert.equal(await gitState(privateFolder()), 'safe');
-assert.equal(execFileSync('git', ['log', '--all', '--format=%h', '--', 'private'], {encoding: 'utf8'}), '');
+assert.equal(execFileSync('git', ['log', '--all', '--format=%h', '--', 'private', 'face-*'], {encoding: 'utf8'}), '');
+// No tracked file names a place on this computer: the home folder, or the folder that holds this project.
+for (const place of [homedir(), dirname(process.cwd())]) if (!['/', tmpdir()].includes(place))
+  assert.equal(spawnSync('git', ['grep', '-IlF', '-e', place, '--', '.', ':!vendor'], {encoding: 'utf8'}).stdout, '', `a tracked file names ${place}`);
 const work = mkdtempSync(join(tmpdir(), 'clanker-profile-')), git = (...a) => spawnSync('git', ['-C', work, '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...a], {encoding: 'utf8'});
 git('init', '-q');
 mkdirSync(join(work, 'tools'));
@@ -66,6 +69,11 @@ git('add', '-f', 'private/profile.json');
 assert.equal(await gitState(folder), 'exposed');
 const commit = git('commit', '-m', 'x');
 assert.ok(commit.status !== 0 && commit.stderr.includes('private/ must never be committed'));
+git('reset', '-q');
+git('rm', '-r', '-q', '--cached', '.');
+writeFileSync(join(work, 'face-me-0123456789abcdef'), 'x');
+git('add', '-f', 'face-me-0123456789abcdef');
+assert.ok(git('commit', '-m', 'x').status !== 0); // A portrait is refused as well.
 rmSync(work, {recursive: true});
 
 // Connections: what is there, how, and no secrets.

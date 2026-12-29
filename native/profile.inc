@@ -13,6 +13,10 @@ struct Mine {
 inline static string minePicked; // Guarded by faceLock
 Box mineBox{};
 string userName() const { return !mine.name.empty() ? mine.name : !mine.theirName.empty() ? mine.theirName : "You"; }
+string shortName() const { // As a terminal would show it
+    const string who = folded(userName());
+    return who.substr(0, std::min(who.find(' '), size_t(14)));
+}
 void askConnections() {
     mine.loading = true;
     mine.asked = SDL_GetTicks();

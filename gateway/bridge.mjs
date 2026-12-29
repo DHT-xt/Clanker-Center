@@ -14,7 +14,7 @@ import {activityHost} from './activity.mjs';
 import {courseHost} from './course.mjs';
 import {ankiHost} from './anki.mjs';
 import {pageHost} from './page.mjs';
-import {profileHost} from './profile.mjs';
+import {privateFolder, profileHost} from './profile.mjs';
 import {rosterHost, sectionOrder} from './roster.mjs';
 import {usageHost} from './usage.mjs';
 import {makeModelPatch, modelControls} from './chat-models.mjs';
@@ -696,7 +696,7 @@ export function bridge(client, emit, files = {}) {
   let archive = false; // Whether the list also carries archived conversations
   let hello = {};
   const own = profileHost({call, out, picture: p => client.picture(p), online: () => online, link: () => ({...client.link?.(), hello}), changed: () => online ? cast.people(true).catch(() => {}) : undefined, ...files.private ? {folder: files.private} : {}});
-  const cast = rosterHost({mine: own.local, call, out, dir: files.dir ?? '', picture: p => client.picture(p), admin: (m, p) => client.admin(m, p), origin: () => client.origin?.() ?? ''});
+  const cast = rosterHost({mine: own.local, call, out, dir: files.dir ?? join(files.private ?? privateFolder(), 'faces'), picture: p => client.picture(p), admin: (m, p) => client.admin(m, p), origin: () => client.origin?.() ?? ''});
   const usage = usageHost(call, out, () => files.downloads(), cast.names);
   async function list(subscribe = false) {
     const rev = ++version;
@@ -1124,6 +1124,7 @@ export function bridge(client, emit, files = {}) {
         if (!local && !known.has(id) || !name) throw Error('unknown');
         let path = listed.get(id);
         if (!local) {
+          if (!isAbsolute(string(m.folder))) throw Error('folder');
           const from = await load(id, 256 * MiB);
           await mkdir(string(m.folder), {recursive: true, mode: 0o700});
           path = await place(name, target => copyFile(from, target, constants.COPYFILE_EXCL), string(m.folder));

@@ -71,6 +71,7 @@ def banner(p,jup):
     return out
 
 def headline(jup):
+    # Only the word: the app writes the name after it. The crop is fixed, so the word keeps its size and place.
     # A custom narrow, geometric wordmark and a two-colour bevel for the serif variant.
     if not jup:
         mask=Image.new('L',(1900,230));d=ImageDraw.Draw(mask);x=12
@@ -89,11 +90,11 @@ def headline(jup):
             if c==',':d.polygon([(x,165),(x+26,165),(x+4,207),(x,207)],255);x-=65
             if c==' ':x-=72
             x+=126
-        mask=mask.crop(mask.getbbox());w,h=mask.size;y,x=np.mgrid[:h,:w];v=y/h
+        mask=mask.crop((8,6,1734,208));w,h=mask.size;y,x=np.mgrid[:h,:w];v=y/h
         a=mix(rgb('FFFDF2'),rgb('B9BEEA'),v);a+=((v<.51-.09*np.sin(x*.025))[...,None])*13
         out=image(a);out.putalpha(mask);return out.resize((1104,156),L)
     f=ImageFont.truetype('/usr/share/fonts/noto/NotoSerif-Medium.ttf',146)
-    mask=Image.new('L',(1850,254));d=ImageDraw.Draw(mask);d.text((14,-6),'Welcome',font=f,fill=255);mask=mask.crop(mask.getbbox());w,h=mask.size
+    mask=Image.new('L',(1850,254));d=ImageDraw.Draw(mask);d.text((14,-6),'Welcome',font=f,fill=255);mask=mask.crop((15,40,1249,174));w,h=mask.size
     out=Image.new('RGBA',(w+20,h+22))
     for x,y,c in [(10,15,'#30102f'),(10,10,'#45b9b0'),(1,6,'#bd477d'),(5,1,'#ffe3ef')]:out.paste(c,(x,y,x+w,y+h),mask)
     return out.resize((1252,180),L)

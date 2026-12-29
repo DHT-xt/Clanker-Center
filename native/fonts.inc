@@ -89,6 +89,7 @@ void addFonts() {
     }, nullptr, SDL_GetRenderWindow(r), kinds, 1, nullptr, true);
 }
 void takeFonts(const std::vector<string> &files) { // Copies them beside this app's preferences, outside the project
+    if (s.folder.empty()) return say("That file could not be copied"); // Never into the current folder
     string other;
     int taken = 0;
     for (auto &path : files) {
