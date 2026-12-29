@@ -25,6 +25,7 @@ struct Conversations {
         Str state = "active", id{}, icon{}, color{}, owner{}, send = "always", receive = "always"; // State: active, snoozed or archived
         long long wake = 0;
         bool child = false;
+        Str parent{}; // The chat it came from
     };
     struct Section {
         Str id, title;
@@ -514,7 +515,6 @@ struct Conversations {
         key = reveal = target;
         modelSettings = {};
         awaitRead = false;
-        collapsed.erase(find(target)->section);
         since = 0;
         mediaFailed.clear();
         details = {{}, {}, {}, false, details.revision + 1};
@@ -654,7 +654,7 @@ struct Conversations {
             for (auto &v : e.at("rows"))
                 rows.push_back({v.at("key"), v.at("title"), v.at("model"), v.at("agent"), v.at("active"),
                                 v.at("disabled"), v.at("updated"), v.at("section"), v.at("started"), v.value("unread", false), v.value("mark", Str{}),
-                                v.value("state", Str{"active"}), v.value("id", Str{}), v.value("icon", Str{}), v.value("color", Str{}), v.value("owner", Str{}), v.value("send", Str{"always"}), v.value("receive", Str{"always"}), v.value("wake", 0LL), v.value("child", false)});
+                                v.value("state", Str{"active"}), v.value("id", Str{}), v.value("icon", Str{}), v.value("color", Str{}), v.value("owner", Str{}), v.value("send", Str{"always"}), v.value("receive", Str{"always"}), v.value("wake", 0LL), v.value("child", false), v.value("parent", Str{})});
             if (e.contains("limits")) {
                 imageLimit = e["limits"].at("image");
                 fileLimit = e["limits"].at("file");
@@ -882,6 +882,7 @@ struct Conversations {
         }
         if (type == "created") {
             creating = false;
+            if (auto *row = find(k)) collapsed.erase(row->section); // Show where it is
             open(k);
             return;
         }

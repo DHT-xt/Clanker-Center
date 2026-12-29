@@ -22,7 +22,7 @@ int panelWidth(int room) const {
     return doc ? std::clamp(int(room * docShare), 340, std::max(340, room - 414)) : 320;
 }
 bool pageShown() const {
-    return s.page == 1 && !s.modal && panelMode != 2 && panelDoc && chat.doc.open && chat.doc.live() && !chat.key.empty();
+    return chatsPage() && !s.modal && panelMode != 2 && panelDoc && chat.doc.open && chat.doc.live() && !chat.key.empty();
 }
 void showDoc(const string &id, const string &name, bool source = false, bool net = false, bool natural = false, bool reads = false, const string &backend = "xvfb") {
     if (pageTexture)
@@ -642,7 +642,7 @@ bool pageKey(const SDL_KeyboardEvent &k, bool down) {
     return true;
 }
 bool panelInput(SDL_Event &e) {
-    if (!s.live || s.modal || s.page != 1 || overlayOpen()) {
+    if (!s.live || s.modal || !chatsPage() || overlayOpen()) {
         dragging = false;
         pageHeld = 0;
         return false;
@@ -719,7 +719,7 @@ bool panelInput(SDL_Event &e) {
     return false;
 }
 bool pollPanel() {
-    const bool want = s.page == 1 && panelBox.w > 0 && chat.online;
+    const bool want = chatsPage() && panelBox.w > 0 && chat.online;
     if (want != detailsAsked && chat.child) {
         detailsAsked = want;
         chat.tell({{"op", "details"}, {"on", want}});

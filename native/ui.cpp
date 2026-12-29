@@ -13,6 +13,8 @@
 #include <ft2build.h>
 #include FT_FREETYPE_H
 #include FT_OUTLINE_H
+#include FT_MULTIPLE_MASTERS_H
+#include FT_TRUETYPE_TABLES_H
 #include <cmath>
 #include <map>
 using Color = unsigned;
@@ -99,17 +101,8 @@ class Native : public UI {
 #include "sharp.inc"
 #include "ascii.inc"
 #include "motion.inc"
-    bool themeMenu = false;
-    int lookPage = 0, lastPage = 0;
+    int lookPage = 0, lastPage = 0, treeLast = 0;
     using Json_t = nlohmann::json;
-    void themeButton(Box b) {
-        bool hot = hit(b, SwitchTheme);
-        surface(b, 20, themeMenu ? Glass::Selected : Glass::Clear, hot, pressed == SwitchTheme);
-        swatch(b.x + 12, b.y + 12, s.theme);
-        text(State::lookName[s.theme], b.x + 42, b.y + 20, 13, hot ? fg : ice, true);
-        for (int i = 0; i < 4; i++)
-            rect({b.x + b.w - 24 + i, b.y + 18 + i, 8 - 2 * i, 1}, ice);
-    }
     void swatch(int x, int y, int look) {
         const Color ground[] = {0x1b1b3f, 0x24303f, 0x0a0a0c}, mark[] = {0xc5c8ff, 0x88e7e0, 0xf4f4f6};
         keepColor = true; // Each sample shows its own style.
@@ -227,7 +220,12 @@ class Native : public UI {
         if (ascii()) starfield();
         else image(art + "sky", 0, 0, s.w, s.h);
         int w = s.side(), left = s.compact ? 10 : 17, mid = s.compact ? 44 : 119;
-        surface({left, 17, w - 8, s.h - 34}, 30, Glass::Smoke);
+        const float wanted = treeRoom ? 1 : 0;
+        projectShown += (wanted - projectShown) * (1 - std::exp(-frameTime / .05f));
+        if (std::abs(projectShown - wanted) < .012f || !s.live) projectShown = wanted;
+        else easing = true;
+        if (treeRoom) treeLast = treeRoom;
+        surface({left, 17, w - 8 + int(std::lround(treeLast * projectShown)), s.h - 34}, 30, Glass::Smoke); // A project makes it longer
         if (s.compact)
             markSmall(44, 52, 22);
         else {
@@ -257,7 +255,8 @@ class Native : public UI {
         }
         int avatarX = s.compact ? mid - 20 : 35;
         const Box own{s.compact ? avatarX - 4 : 27, s.h - 82, s.compact ? 48 : w - 28, 52};
-        const bool here = s.live && s.page == ProfilePage, onMe = s.live && hit(own, ProfileOpen);
+        cornerFrom = own;
+        const bool here = cornerMenu || s.page == ProfilePage || s.page == SettingsPage, onMe = hit(own, ProfileOpen);
         if (here) surface(own, 24, Glass::Selected, onMe);
         else glow(own, 24, onMe, pressed == ProfileOpen);
         const string me = s.live ? userName() : "You";
@@ -266,9 +265,11 @@ class Native : public UI {
             text(fit(me, w - 110, 14, true), 87, s.h - 66, 14, fg, true);
             text("Personal workspace", 87, s.h - 46, 12, dim);
         }
+        w = edge();
         roundButton({w + 16, 22, 40, 40}, Collapse, "panel");
-        heading(nav[s.page], w + 72, 42, 23);
-        themeButton({s.w - 196, 22, 168, 40});
+        if (inProject()) heading(fit(category(project), 176, 21, true), w + 72, 42, 21);
+        else heading(nav[s.page], w + 72, 42, 23);
+        if (treeRoom && projectShown > .9f) projectTree();
         searchPrompt();
     }
     void row(int p, int i, Box b, bool full) {
@@ -391,7 +392,8 @@ class Native : public UI {
             for (int u : {pause.x + 15, pause.x + 22})
                 rect({u, 232, 3, 12}, fg, 1);
         int ww = width - 20, l = ww * 55 / 100, height = (s.h - 352) * 53 / 100, y = 326 + height;
-        list(4, {x, 306, l, height});
+        if (s.live) recentProjects({x, 306, l, height});
+        else list(4, {x, 306, l, height});
         graph({x + l + 20, 306, ww - l, height});
         list(3, {x, y, l, s.h - y - 26});
         Box lowerRight{x + l + 20, y, ww - l, s.h - y - 26};
@@ -411,6 +413,8 @@ class Native : public UI {
     }
 
 #include "chat_view.inc"
+#include "fonts.inc"
+#include "settings.inc"
 #include "logo.inc"
 #include "nav.inc"
 
@@ -419,8 +423,9 @@ class Native : public UI {
         if (FT_Init_FreeType(&ft))
             throw std::runtime_error("FreeType");
         for (int i = 0; i < 2; i++)
-            if (FT_New_Face(ft, fonts[i], 0, &face[i]))
+            if (FT_New_Face(ft, fonts[i], 0, &noto[i]))
                 throw std::runtime_error(fonts[i]);
+            else face[i] = noto[i];
         if (FT_New_Face(ft, "/usr/share/fonts/noto/NotoSerif-Medium.ttf", 0, &face[2]) &&
             FT_New_Face(ft, fonts[0], 0, &face[2]))
             throw std::runtime_error("Display font");
@@ -452,8 +457,10 @@ class Native : public UI {
         releaseModels();
         closeAudio();
         if (pageTexture) SDL_DestroyTexture(pageTexture);
-        for (auto f : face)
-            FT_Done_Face(f);
+        FT_Done_Face(face[2]);
+        FT_Done_Face(face[3]);
+        for (auto f : {noto[0], noto[1], guest[0], guest[1]})
+            if (f) FT_Done_Face(f);
         for (auto f : fallback)
             if (f) FT_Done_Face(f);
         FT_Done_FreeType(ft);
@@ -487,6 +494,7 @@ class Native : public UI {
         hitActivity.clear();
         hitPreview.clear();
         hitSave.clear();
+        hitProjects.clear();
         panelHint.clear();
         modelsMoving = false;
         hoverLink.clear();
@@ -498,9 +506,9 @@ class Native : public UI {
         hand = false;
         if (hitModal != s.modal) pressed = 0;
         hitModal = s.modal;
-        if (s.modal || lookPage != s.page) themeMenu = false;
+        if (s.modal || lookPage != s.page) cornerMenu = false;
         lookPage = s.page;
-        if (s.modal || (!chatOn() && !themeMenu && !form.open)) closeOverlays();
+        if (s.modal || (!chatOn() && !cornerMenu && !form.open && !(s.live && s.page == ProjectsPage))) closeOverlays();
         fragments.clear();
         if (s.live) loadPrefs();
         if (s.live && s.page == 2) { // Learning is a folder here, not a page.
@@ -509,14 +517,17 @@ class Native : public UI {
         }
         lastPage = s.page;
         hitPage = s.page;
+        if (s.live) followPlace();
+        treeRoom = treeWidth();
+        if (!inProject() && s.page != 1) rosterBox = {};
         s.reviews = s.live ? study.due : 4;
         drawingBackdrop = s.modal || overlayOpen();
         viewBoxes.clear();
         auto *previous = SDL_GetRenderTarget(r);
         const bool capture = s.modal && prepareBackdrop();
         sidebar();
-        int x = s.side() + 28, w = s.w - x - 28;
-        if (s.live && s.page == 1)
+        int x = edge() + 28, w = s.w - x - 28;
+        if (s.live && chatsPage())
             conversations(x, w);
         else if (s.live && s.page == AnkiPage)
             studyPage(x, w);
@@ -524,6 +535,10 @@ class Native : public UI {
             usagePage(x, w);
         else if (s.live && s.page == ProfilePage)
             profilePage(x, w);
+        else if (s.page == SettingsPage)
+            settingsPage(x, w);
+        else if (s.live && s.page == ProjectsPage)
+            projectsPage(x, w);
         else if (s.page)
             list(s.page, {x, 90, w, 70 + 74 * (int)items[s.page].size()}, true);
         else
@@ -557,7 +572,7 @@ class Native : public UI {
             SDL_SetCursor(cur);
     }
     void event(SDL_Event &e) override {
-        if (formInput(e) || menuInput(e) || pictureInput(e) || navInput(e) || questionInput(e) || studyInput(e) || usageInput(e) || profileInput(e) || arrangeInput(e) || selectionInput(e) || panelInput(e) || modelInput(e) || chatInput(e)) return;
+        if (formInput(e) || menuInput(e) || pictureInput(e) || navInput(e) || questionInput(e) || studyInput(e) || usageInput(e) || profileInput(e) || projectInput(e) || arrangeInput(e) || selectionInput(e) || panelInput(e) || modelInput(e) || chatInput(e)) return;
         if (e.type == SDL_EVENT_WINDOW_MOUSE_LEAVE) {
             mx = my = -1;
             pressed = 0;

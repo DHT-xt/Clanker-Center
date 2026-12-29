@@ -98,7 +98,7 @@ void advanceSpace() {
 }
 void starfield() {
     rect({0, 0, s.w, s.h}, 0x09090b);
-    const int titleX = s.side() + 62;
+    const int titleX = edge() + 62;
     for (int layer = 0; layer < 3; ++layer) {
         auto &g = sheet(layer == 0 ? 9 : layer == 1 ? 11 : 14);
         const int count = s.w * s.h / (layer == 0 ? 2300 : layer == 1 ? 5200 : 15000);
@@ -324,7 +324,7 @@ void asciiWave(Box b) {
 }
 void thumbnail(int kind, Box b) {
     softSurface(b, 9, Glass::Well, false, false);
-    auto &g = sheet(7);
+    auto &g = sheet(b.h < 60 ? 5 : 7); // Small pictures need smaller characters.
     const float t = float(spaceTime);
     field(g, {b.x + 4, b.y + 3, b.w - 8, b.h - 6}, [&](int col, int row, float x, float y) {
         const float u = (x - b.x) / b.w, v = (y - b.y) / b.h;
@@ -338,12 +338,26 @@ void thumbnail(int kind, Box b) {
                 const float d = std::abs(u - .5f) * .9f + std::abs(v - .3f - i * .2f) * 1.9f;
                 if (d < .34f) light = .3f + i * .22f;
             }
-        } else { // Fluid
+        } else if (kind == 2) { // Fluid
             light = .5f + .5f * std::sin(u * 7 + 3 * std::sin(v * 4 + t * .8f) - t);
+        } else if (kind == 3) { // Rain
+            const float speed = .35f + .5f * noise(col, 1), head = std::fmod(t * speed + noise(col, 2) * 3, 1.6f), tail = head - v;
+            light = noise(col, 3) > .35f && tail > 0 && tail < .55f ? 1 - tail * 1.8f : 0;
+        } else if (kind == 4) { // A planet with one moon
+            const float ratio = float(b.w) / std::max(1, b.h), dx = (u - .5f) * ratio, dy = v - .5f, d = std::hypot(dx, dy), a = t * .9f;
+            const float mx = std::cos(a) * .62f, my = std::sin(a) * .16f, moon = std::hypot(dx - mx, dy - my);
+            light = d < .3f ? .25f + .75f * std::clamp((-dx - dy) * 1.6f + .45f, 0.f, 1.f) : 0;
+            if (moon < .085f && (std::sin(a) > 0 || d >= .3f)) light = 1;
+            else if (d >= .3f && std::abs(std::hypot(dx / .62f, dy / .16f) - 1) < .12f) light = .22f;
+        } else { // Rings from the middle
+            const float d = std::hypot((u - .5f) * b.w / std::max(1, b.h), v - .5f);
+            light = std::max(0.f, std::sin(d * 17 - t * 2.4f)) * (1.05f - d * .8f);
         }
         if (light > .1f)
             put(g, shade(light), col * g.w, row * g.h, .25f + .6f * std::min(1.f, light));
     });
+    if (!ascii()) // In the other styles the characters take their light.
+        for (auto &v : cells) v.color.r *= (ice >> 16 & 255) / 255.f, v.color.g *= (ice >> 8 & 255) / 255.f, v.color.b *= (ice & 255) / 255.f;
     flush(g);
 }
 void asciiChart(Box b) {

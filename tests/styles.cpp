@@ -49,10 +49,18 @@ int main() {
         abort();
     };
     auto pick = [&](int look) {
-        click(SwitchTheme);
-        assert(view->themeMenu && !has(Review) && !has(Page + 2)); // Everything behind the menu is inert.
+        const int page = s.page;
+        click(Native::ProfileOpen); // The name in the corner grows a tree upwards.
+        assert(view->cornerMenu && !has(Review) && !has(Page + 2)); // Everything behind the menu is inert.
+        view->cornerSince = 0;
+        draw();
+        click(Native::CornerPick + int(view->cornerEntries().size()) - 1);
+        assert(s.page == Native::SettingsPage && !view->cornerMenu);
         click(Theme + look);
-        assert(s.theme == look && !view->themeMenu);
+        assert(s.theme == look);
+        draw(string("settings-") + to_string(look));
+        s.act(Page + page);
+        draw();
     };
     // Pixels that differ inside a layout box.
     auto changed = [&](SDL_Surface *a, SDL_Surface *b, Box box) {
@@ -74,7 +82,7 @@ int main() {
         assert(s.todo() == 2 && s.month);
         draw(string("home-") + to_string(look));
         click(Review);
-        assert(s.modal == Review && !has(SwitchTheme) && !has(Page + 1));
+        assert(s.modal == Review && !has(Native::ProfileOpen) && !has(Page + 1));
         s.act(Theme + (look + 1) % State::Looks);
         assert(s.theme == look); // A dialog must be answered first.
         draw(string("dialog-") + to_string(look));
@@ -86,18 +94,18 @@ int main() {
         click(Page);
     }
     // Escape, a click outside and changing pages close the menu without choosing.
-    click(SwitchTheme);
-    assert(view->dismiss() && !view->themeMenu);
+    click(Native::ProfileOpen);
+    assert(view->dismiss() && !view->cornerMenu);
     draw();
-    click(SwitchTheme);
+    click(Native::ProfileOpen);
     mouse(SDL_EVENT_MOUSE_BUTTON_DOWN, 300, 700);
     mouse(SDL_EVENT_MOUSE_BUTTON_UP, 300, 700);
-    assert(!view->themeMenu && s.theme == State::Pso && s.todo() == 2);
+    assert(!view->cornerMenu && s.theme == State::Pso && s.todo() == 2);
     draw();
-    click(SwitchTheme);
+    click(Native::ProfileOpen);
     s.act(Page + 3);
     draw();
-    assert(!view->themeMenu);
+    assert(!view->cornerMenu);
     s.act(Page);
     draw();
     // The black style really is black, with light lettering.

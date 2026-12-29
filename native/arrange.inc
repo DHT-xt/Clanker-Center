@@ -27,6 +27,8 @@ std::vector<int> rowsOf(const string &section) const {
     return out;
 }
 bool sectionShown(const string &id) const { // Empty groups only take room where they can be filled.
+    if (inProject()) return isProject(id);
+    if (isProject(id)) return false;
     if (!rowsOf(id).empty()) return true;
     if (chat.view != "active") return false;
     if (carry.on && !carry.group) return id.starts_with("category:") || id == "ungrouped";
@@ -98,7 +100,7 @@ void dropCarry() {
     to == "pinned" ? sessionDo(key, "pin", true) : chat.move(key, category(to));
 }
 bool arrangeInput(SDL_Event &e) {
-    if (!chatOn() || s.page != 1 || overlayOpen() || chat.view != "active") {
+    if (!chatOn() || !chatsPage() || overlayOpen() || chat.view != "active") {
         carry = {};
         return false;
     }
@@ -170,7 +172,7 @@ void carryGhost() {
     const Box b{mx + 12, my - 18, measure(label, 14, true) + 52, 36};
     rect(b, base, 15);
     surface(b, 15, Glass::Selected, true);
-    icon(carry.group ? "folder" : "chat", b.x + 12, b.y + 10, 16, carry.valid ? ice : dim);
+    icon(carry.group ? inProject() ? "project" : "folder" : "chat", b.x + 12, b.y + 10, 16, carry.valid ? ice : dim);
     text(label, b.x + 37, b.y + 18, 14, carry.valid ? fg : dim, true);
     hand = true;
 }

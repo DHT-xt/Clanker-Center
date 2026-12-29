@@ -74,12 +74,12 @@ void showAgent(const string &id) {
     chat.view = "active";
     chat.listScroll = 0;
     savePrefs();
-    if (auto *now = chat.find(chat.key); now && now->agent == id) return;
+    if (auto *now = chat.find(chat.key); now && now->agent == id && belongs(*now)) return;
     const Conversations::Session *next = nullptr;
-    if (auto *last = chat.find(agentLast[id]); last && last->state == "active") next = last;
+    if (auto *last = chat.find(agentLast[id]); last && last->state == "active" && belongs(*last)) next = last;
     for (auto &row : chat.rows)
         if (!next || (next->key != agentLast[id] && row.updated > next->updated))
-            if (listed(row)) next = &row;
+            if (listed(row) && belongs(row)) next = &row;
     if (next) chat.open(string(next->key));
     else chat.leave();
 }
@@ -89,16 +89,18 @@ void showView(const string &view) {
     chat.listScroll = 0;
     chat.request({{"op", "view"}, {"archived", view == "archived"}});
 }
-void rosterHead(int x, int l) { // Whose conversations these are; the name opens the tree of agents
-    const Box who{x + 10, 92, l - 58, 48};
+int headTop = 92; // Where the header of the list was drawn
+void rosterHead(int x, int l, int y = 92) { // Whose conversations these are; the name opens the tree of agents
+    headTop = y;
+    const Box who{x + 10, y, l - 58, 48};
     const bool over = hit(who, AgentButton);
     agentMenu ? surface(who, 20, Glass::Selected, over, pressed == AgentButton) : glow(who, 20, over, pressed == AgentButton);
-    portrait("agent:" + chat.agent, x + 16, 98, 36, agentName(chat.agent));
+    portrait("agent:" + chat.agent, x + 16, y + 6, 36, agentName(chat.agent));
     const string name = fit(agentName(chat.agent), l - 142, 16, true);
-    text(name, x + 62, 116, 16, fg, true);
+    text(name, x + 62, y + 24, 16, fg, true);
     const int cx = x + 62 + measure(name, 16, true) + 14;
-    for (int k = 0; k < 4; ++k) agentMenu ? rect({cx - k, 114 + k, 1 + 2 * k, 1}, over ? fg : ice) : rect({cx - 3 + k, 114 + k, 7 - 2 * k, 1}, over ? fg : ice);
-    const Box again{x + l - 42, 101, 30, 30};
+    for (int k = 0; k < 4; ++k) agentMenu ? rect({cx - k, y + 22 + k, 1 + 2 * k, 1}, over ? fg : ice) : rect({cx - 3 + k, y + 22 + k, 7 - 2 * k, 1}, over ? fg : ice);
+    const Box again{x + l - 42, y + 9, 30, 30};
     const bool hot = hit(again, ChatRefresh);
     glow(again, 15, hot, pressed == ChatRefresh);
     icon("rotate", again.x + 7, again.y + 7, 16, hot ? fg : ice);
@@ -107,7 +109,7 @@ void agentTree() {
     shield();
     hitAgents.clear();
     const int n = chat.agents.size(), w = std::max(272, rosterBox.w - 16);
-    Box b = panel(rosterBox.w ? rosterBox.x + 8 : 270, 146, w, 34 + n * 46 + 44 + 14 + 26 + 3 * 34 + 10);
+    Box b = panel(rosterBox.w ? rosterBox.x + 8 : 270, rosterBox.w ? headTop + 54 : 146, w, 34 + n * 46 + 44 + 14 + 26 + 3 * 34 + 10);
     text("Agents", b.x + 18, b.y + 20, 12, dim, true);
     int y = b.y + 34;
     auto line = [&](int cy, bool last) { branch(b.x + 24, b.y + 32, cy, b.x + 36, last); };
@@ -157,7 +159,7 @@ struct Form {
     bool open = false, busy = false, toggle = false;
     string kind{}, key{}, title{}, note{}, toggleLabel{}, submit = "Save", picture{}, error{};
     std::vector<Field> fields{};
-    int at = 0;
+    int at = 0, art = 0;
     size_t caret = 0;
     Uint64 typed = 0;
 } form;
@@ -173,8 +175,8 @@ void openForm(Form f) {
 void formPanel() {
     shield();
     rect({0, 0, s.w, s.h}, 0x010614, 0, 150);
-    const bool art = form.kind == "agent";
-    const int h = 118 + int(form.fields.size()) * 68 + (form.toggleLabel.empty() ? 0 : 38) + (art ? 62 : 0) + (form.note.empty() ? 0 : 22) + 20;
+    const bool art = form.kind == "agent", face = form.kind == "project";
+    const int h = 118 + int(form.fields.size()) * 68 + (form.toggleLabel.empty() ? 0 : 38) + (art ? 62 : 0) + (face ? 130 : 0) + (form.note.empty() ? 0 : 22) + 20;
     Box b = panel((s.w - 480) / 2, (s.h - h) / 2, 480, h);
     heading(form.title, b.x + 26, b.y + 34, 19);
     int y = b.y + 60;
@@ -190,6 +192,7 @@ void formPanel() {
         text(form.picture.empty() ? "Optional. It is cut to a circle." : fitEnd(form.picture, pick.w - 80, 11), pick.x + 62, pick.y + 36, 11, dim);
         y += 62;
     }
+    if (face) y = projectForm(b, y);
     for (int i = 0; i < int(form.fields.size()); ++i, y += 68) {
         const auto &f = form.fields[i];
         text(f.label, b.x + 28, y + 10, 12, dim, true);
@@ -238,15 +241,10 @@ void submitForm() {
     } else if (form.kind == "me") chat.tell({{"op", "profile-name"}, {"value", value}});
     else if (form.kind == "rename" || form.kind == "icon") sessionDo(form.key, form.kind, value);
     else if (form.kind == "group-rename") {
-        for (auto it = manual.begin(); it != manual.end();) { // The order chosen by hand goes along.
-            const auto cut = it->first.find('\n');
-            if (it->first.substr(cut + 1) != "category:" + form.key) { ++it; continue; }
-            auto node = manual.extract(it++);
-            node.key() = node.key().substr(0, cut + 1) + "category:" + value;
-            manual.insert(std::move(node));
-        }
-        savePrefs();
-        chat.request({{"op", "group"}, {"action", "rename"}, {"name", form.key}, {"value", value}});
+        if (!renameGroup(form.key, value)) return;
+    }
+    else if (form.kind == "project") {
+        if (!saveProject()) return;
     }
     else if (form.kind == "group-new") chat.request({{"op", "group"}, {"action", "create"}, {"value", value}, {"move", form.key}});
     else if (form.kind == "defaults") chat.request({{"op", "group"}, {"action", "defaults"}, {"name", form.key}, {"value", value}, {"worktree", form.toggle}});
@@ -402,10 +400,19 @@ std::vector<Entry> groupEntries(const string &) {
     const Entry sort{"group-sort", "Sort by recent again", "sort"};
     const bool sorted = manual.contains(manualKey(menuSection));
     if (!menuSection.starts_with("category:")) return {sort};
+    if (isProject(menuSection)) {
+        std::vector<Entry> v{{"project", "Photo, effect and title…", "palette"}, {"defaults", "New session defaults", "settings"}, {"project-drop", "Move back to Conversations", "chat"}, {"group-archive", "Archive all", "archive"}, {"group-delete", "Delete project", "trash"}};
+        v[3].danger = v[4].danger = v[2].rule = v[3].rule = true;
+        v[3].can = std::any_of(chat.rows.begin(), chat.rows.end(), [&](auto &row) { return row.section == menuSection && listed(row) && row.state == "active"; });
+        if (sorted) v.insert(v.begin() + 2, sort);
+        return v;
+    }
     std::vector<Entry> v{{"defaults", "New session defaults", "settings"}, {"group-rename", "Rename group", "edit"}, {"group-new", "New group", "folder"}, {"group-archive", "Archive all", "archive"}, {"group-delete", "Delete group", "trash"}};
     v[3].danger = v[4].danger = v[3].rule = true;
     v[3].can = std::any_of(chat.rows.begin(), chat.rows.end(), [&](auto &row) { return row.section == menuSection && listed(row) && row.state == "active"; });
     if (sorted) v.insert(v.begin() + 3, sort);
+    v.insert(v.begin(), {"project", "Create a new project", "project"});
+    v[1].rule = true;
     return v;
 }
 void sessionMenu() { // Submenus open beside their entry, like a tree
@@ -512,7 +519,7 @@ void runMenu(const string &id) {
             sessionDo(key, "unread", mark);
         } else if (id == "link") copyText(chatAddress(key), "Link copied");
         else if (id == "browser") openLink(chatAddress(key));
-        else if (id == "child" || id == "fork") sessionDo(key, id, nullptr), say(id == "fork" ? "Forking…" : "Creating a child session…");
+        else if (id == "child" || id == "fork") sessionDo(key, id, isProject(row.section) ? Json_t(category(row.section)) : Json_t()), say(id == "fork" ? "Forking…" : "Creating a child session…");
         else if (id.starts_with("owner:")) sessionDo(key, "owner", after("owner:"));
         else if (id.starts_with("group:")) chat.move(key, after("group:"));
         else if (id.starts_with("snooze:")) sessionDo(key, "snooze", std::stoll(after("snooze:")));
@@ -528,6 +535,8 @@ void runMenu(const string &id) {
     }
     const string name = category(section);
     if (id == "group-sort") return closeOverlays(), manual.erase(manualKey(section)), savePrefs();
+    if (id == "project") return openProjectForm(section);
+    if (id == "project-drop") return closeOverlays(), dropProject(section);
     if (id == "group-rename") return openForm({.kind = "group-rename", .key = name, .title = "Rename group", .fields = {{"Name", name, "Group name"}}});
     if (id == "group-new") return openForm({.kind = "group-new", .title = "New group", .submit = "Create", .fields = {{"Name", "", "Group name"}}});
     if (id == "group-delete") return askDelete(false);
@@ -560,7 +569,7 @@ void toastLine() {
     frameFill(b, ascii() ? 0x0c0c0e : base, 250);
     frameLine(b, ice, 90);
     text(fit(toast.text, w - (toast.undo.empty() ? 30 : 104), 13), b.x + 20, b.y + 20, 13, fg);
-    if (!toast.undo.empty()) chatButton({b.x + b.w - 78, b.y + 5, 70, 30}, ToastUndo, "Undo");
+    if (!toast.undo.empty()) chatButton({b.x + b.w - 78, b.y + 5, 70, 30}, ToastUndo, toast.undo == "open-project" ? "Open" : "Undo");
     easing |= SDL_GetTicks() - toast.at > 3300;
 }
 void peopleEvent(const Json_t &e) {
@@ -609,7 +618,7 @@ void moveOn(const string &gone) { // The open chat left the list: show the next 
     if (gone != chat.key) return;
     const Conversations::Session *next = nullptr;
     for (auto &row : chat.rows)
-        if (row.key != gone && listed(row) && (!next || row.updated > next->updated)) next = &row;
+        if (row.key != gone && listed(row) && belongs(row) && (!next || row.updated > next->updated)) next = &row;
     if (next) chat.open(string(next->key));
     else chat.leave();
 }
@@ -634,6 +643,7 @@ bool peopleAction(int a) {
     } else if (a >= FormField && a < FormField + 4) form.at = a - FormField, form.caret = form.fields[form.at].value.size();
     else if (a == ToastUndo) {
         if (toast.undo == "restore") chat.request({{"op", "group"}, {"action", "restore"}, {"keys", toast.keys}});
+        else if (toast.undo == "open-project") enterProject(toast.keys[0]);
         else if (toast.undo == "wake") sessionDo(toast.keys[0], "snooze", nullptr);
         toast = {};
     } else

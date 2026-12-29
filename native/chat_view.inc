@@ -1,5 +1,6 @@
 // Included in Native: reuse the same renderer, text atlas, theme and hit-test layer.
 Conversations chat;
+#include "projects.inc"
 enum {
     ChatRefresh = 500,
     ChatNew,
@@ -103,8 +104,14 @@ enum {
     ProfilePhotoBack,
     ProfileSyncName,
     ProfileSyncPhoto,
-    ProfileRefresh
+    ProfileRefresh,
+    CornerPick = 17100, // Up to 17107
+    SettingsFont = 17110,
+    SettingsFontAdd = 17114,
+    ProjectArt = 17120,
+    ProjectRow = 18000
 };
+std::set<string> savedFolds; // As in the preferences
 std::vector<string> hitKeys, hitLinks, hitMedia, hitFiles, hitDecisions, hitModels, hitTools, hitSpeech, hitSteps, hitFilesTouched, hitActivity, hitPreview, hitSave, menuGroups;
 string menuKey; // Conversation whose group menu is open.
 string hoverLink;
@@ -116,6 +123,7 @@ std::vector<string> modelPickerHits;
 // Stable identity for a dynamic target. Updates can reorder rows between press and release.
 string target(int a) const {
     auto at = [](auto &list, int i) { return i < int(list.size()) ? list[i] : string{}; };
+    if (a >= ProjectRow) return at(hitProjects, a - ProjectRow);
     if (a >= ProfileOpen) return {};
     if (a >= UsageItem) return at(hitUsage, a - UsageItem);
     if (a >= SearchPick) return a - SearchPick < int(found.size()) ? found[a - SearchPick].key() : string{};
@@ -286,7 +294,7 @@ void chatRow(Box b, int i, bool home, Box clip) {
 }
 void sectionHeader(Box b, int i, Box clip) {
     const auto &section = chat.sections[i];
-    bool closed = chat.collapsed.contains(section.id), busy = false;
+    bool closed = foldedSection(section.id), busy = false;
     int count = 0;
     for (auto &row : chat.rows)
         if (row.section == section.id && listed(row)) {
@@ -310,20 +318,28 @@ void sectionHeader(Box b, int i, Box clip) {
         addButton(plus, ChatSectionNew + i, true, clip, true);
     text(to_string(count), b.x + b.w - 36, cy, 12, dim, false, 1);
 }
+std::vector<int> shownRows(const string &section, std::map<int, Twig> &twigs) const {
+    if (!inProject()) return rowsOf(section);
+    std::vector<int> out;
+    for (auto &v : twigsOf(section)) out.push_back(v.row), twigs[v.row] = v;
+    return out;
+}
 void roster(Box b) {
-    constexpr int header = 36, item = 57;
+    const bool tree = inProject();
+    const int header = tree ? 44 : 36, item = tree ? 52 : 57;
+    std::map<int, Twig> twigs; // Only in a project
     auto each = [&](auto &&visit) {
         int y = 0;
         for (int k = 0; k < int(chat.sections.size()); ++k) {
             if (!sectionShown(chat.sections[k].id)) continue;
             visit(true, k, y);
             y += header;
-            if (!chat.collapsed.contains(chat.sections[k].id) && !(carry.on && carry.group)) // Moving a group, only headers are in the way.
-                for (int i : rowsOf(chat.sections[k].id)) {
+            if (!foldedSection(chat.sections[k].id) && !(carry.on && carry.group)) // Moving a group, only headers are in the way.
+                for (int i : shownRows(chat.sections[k].id, twigs)) {
                     visit(false, i, y);
                     y += item;
                 }
-            y += 6;
+            y += tree ? 4 : 6;
         }
         return y;
     };
@@ -346,9 +362,23 @@ void roster(Box b) {
         if (head) under = chat.sections[i].id;
         slots.push_back({head, head ? under : chat.rows[i].key, under, {b.x, y, b.w - 7, (head ? header : item) - 3}});
         if (y >= b.y + b.h || y + item <= b.y) return;
-        if (head)
+        if (head && tree)
+            projectHeader({b.x, y, b.w - 7, header - 3}, i, b);
+        else if (head)
             sectionHeader({b.x, y, b.w - 7, header - 3}, i, b);
-        else
+        else if (tree) {
+            const auto twig = twigs.at(i);
+            const int stem = b.x + 12 + twig.depth * 20, left = stem + 14;
+            // A stem runs from the row above, or from the chat it came from, down to this one.
+            int above = y - 8;
+            for (size_t k = slots.size() - 1; k-- > 0;) {
+                if (slots[k].head) { above = slots[k].box.y + slots[k].box.h - 6; break; }
+                const auto up = std::find_if(twigs.begin(), twigs.end(), [&](auto &v) { return chat.rows[v.first].key == slots[k].id; });
+                if (up != twigs.end() && up->second.depth <= twig.depth) { above = up->second.depth < twig.depth ? slots[k].box.y + slots[k].box.h - 4 : slots[k].box.y + slots[k].box.h / 2; break; }
+            }
+            branch(stem, above, y + (item - 3) / 2, left + 2, twig.last);
+            chatRow({left, y, b.x + b.w - 7 - left, item - 3}, i, false, b);
+        } else
             chatRow({b.x, y, b.w - 7, item - 3}, i, false, b);
         if (carry.on && carry.id == slots.back().id) rect(slots.back().box, base, 13, 165); // The place it left
     });
@@ -514,7 +544,7 @@ void compose(Box b, int grown) {
     if (link || !status.empty()) text(fit("/   " + (link ? "Open  " + hoverLink : status), right - left, 12), left, cy, 12, link ? ice : chat.notice.empty() ? dim : accent);
 }
 string rosterCount() {
-    const int n = std::count_if(chat.rows.begin(), chat.rows.end(), [&](auto &row) { return listed(row); });
+    const int n = std::count_if(chat.rows.begin(), chat.rows.end(), [&](auto &row) { return listed(row) && belongs(row); });
     return to_string(n) + (chat.view == "active" ? "" : ' ' + chat.view) + (n == 1 ? " conversation" : " conversations");
 }
 void roster(int x, int l, int h) {
@@ -526,7 +556,7 @@ void roster(int x, int l, int h) {
          : chat.notice.empty() ? "Connecting…"
                                : "Offline",
          x + 35, 150, 12, dim);
-    if (const int fresh = chat.online ? unreadChats() : 0) {
+    if (const int fresh = chat.online ? unreadHere(false) : 0) {
         text(to_string(fresh) + " new", x + l - 19, 150, 12, 0xff6b74, true, 1);
         unreadBall(x + l - 30 - measure(to_string(fresh) + " new", 12, 1), 150, 6);
     }
@@ -535,7 +565,7 @@ void roster(int x, int l, int h) {
     roster({x + 10, 222, l - 17, h - 152});
 }
 void conversations(int x, int w) {
-    int h = s.h - 109, l = std::clamp(w * 28 / 100, 240, 320);
+    int h = s.h - 109, l = inProject() ? -16 : std::clamp(w * 28 / 100, 240, 320); // In a project the list is part of the sidebar.
     // The side panel takes room from the chat, then from the list, and last covers the chat.
     int px = x + l + 16, pw = w - l - 16, side = panelWidth(pw);
     const bool covered = side && w - panelWidth(w) - 14 < 400;
@@ -544,8 +574,8 @@ void conversations(int x, int w) {
         px = x;
         pw = w;
         side = covered ? w : panelWidth(w);
-        rosterBox = {};
-    } else
+        if (!treeRoom) rosterBox = {};
+    } else if (!inProject())
         roster(x, l, h);
     panelBox = panelBody = {};
     if (side) {
@@ -833,20 +863,10 @@ void activate(int a) {
         return;
     if (a == SearchFrame)
         return;
-    if (profileAction(a) || usageAction(a)) return;
+    if (profileAction(a) || usageAction(a) || settingsAction(a) || projectAction(a)) return;
     if (a >= SearchPick) {
         const auto chosen = found[a - SearchPick];
         return openFound(chosen);
-    }
-    if (a == SwitchTheme) {
-        const bool open = themeMenu;
-        closeOverlays();
-        themeMenu = !open;
-        return;
-    }
-    if (a >= Theme && a < Theme + State::Looks) {
-        closeOverlays();
-        return s.act(a);
     }
     if (peopleAction(a) || questionAction(a) || studyAction(a) || chatSettingsAction(a) || panelAction(a) || extraAction(a))
         return;
@@ -854,17 +874,17 @@ void activate(int a) {
         if (!openLink(pressedKey))
             chat.notice = "Could not open the link in your browser.";
     } else if (a >= ChatSection && a < ChatRow) {
-        if (!chat.collapsed.erase(pressedKey))
+        if (inProject() && pressedKey != project) enterProject(pressedKey);
+        else if (!chat.collapsed.erase(pressedKey))
             chat.collapsed.insert(pressedKey);
     } else if (a >= ChatRow) {
         if (chat.find(pressedKey) && chat.online) {
-            s.act(Page + 1);
-            chat.open(pressedKey);
+            goTo(pressedKey);
         }
     } else if (a == ChatRefresh)
         chat.refresh();
     else if (a == ChatNew)
-        chat.newChat();
+        chat.newChat(inProject() ? category(project) : "");
     else if (a == ChatSend)
         chat.send();
     else if (a == ChatStop)
@@ -897,6 +917,8 @@ bool poll() override {
     pollStudy();
     pollUsage();
     pollProfile();
+    pollFonts();
+    if (prefs.is_object() && chat.collapsed != savedFolds) savePrefs(); // Folded groups stay folded next time.
     pollModel();
     change |= pollCard();
     acknowledge();

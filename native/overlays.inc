@@ -7,9 +7,9 @@ struct Confirm {
     Uint64 shown = 0;
     string act{}; // Empty: delete
 } confirm;
-bool overlayOpen() const { return themeMenu || chatModelMenu || !menuKey.empty() || !menuSection.empty() || confirm.open || !modelFull.empty() || peek.open || agentMenu || form.open; }
+bool overlayOpen() const { return cornerMenu || chatModelMenu || !menuKey.empty() || !menuSection.empty() || confirm.open || !modelFull.empty() || peek.open || agentMenu || form.open; }
 void closeOverlays() {
-    themeMenu = false;
+    cornerMenu = false;
     chatModelMenu = false;
     menuKey.clear();
     menuSection.clear();
@@ -86,27 +86,9 @@ void largeModel() {
     Box b{32, 28, s.w - 64, s.h - 56};
     drawModel(*m, b, b);
 }
-void lookMenu() {
-    shield();
-    Box b = panel(s.w - 320, 68, 292, 46 + State::Looks * 56 + 46);
-    text("Interface style", b.x + 18, b.y + 22, 12, dim, true);
-    int y = b.y + 38;
-    for (int i = 0; i < State::Looks; ++i, y += 56) {
-        Box item{b.x + 8, y, b.w - 16, 52};
-        const bool over = hit(item, Theme + i), here = s.theme == i;
-        here ? surface(item, 14, Glass::Selected, over, pressed == Theme + i) : glow(item, 14, over, pressed == Theme + i);
-        swatch(item.x + 14, item.y + 17, i);
-        text(State::lookName[i], item.x + 46, item.y + 18, 14, fg, true);
-        text(State::lookNote[i], item.x + 46, item.y + 37, 12, dim);
-        if (here)
-            icon("check", item.x + item.w - 30, item.y + 18, 16, ice);
-    }
-    divider(b.x + 14, y + 3, b.w - 28);
-    menuItem({b.x + 8, y + 8, b.w - 16, 32}, Motion, s.paused ? "Resume animation" : "Pause animation", s.paused ? "play" : "stop");
-}
 void overlay() {
-    if (themeMenu)
-        lookMenu();
+    if (cornerMenu)
+        cornerTree();
     else if (chatModelMenu)
         chatSettingsMenu();
     else if (confirm.open)

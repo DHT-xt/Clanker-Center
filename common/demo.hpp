@@ -19,8 +19,8 @@ struct Entry {
     string title, sub;
 };
 inline const string nav[] = {"Overview", "Conversations", "Learning",  "Tasks",
-                             "Projects", "Library",       "Playground", "Anki", "Usage", "Profile"};
-inline const string icons[] = {"home", "chat", "study", "tasks", "project", "book", "cube", "cards", "usage", "user"};
+                             "Projects", "Library",       "Playground", "Anki", "Usage", "Profile", "Settings"};
+inline const string icons[] = {"home", "chat", "study", "tasks", "project", "book", "cube", "cards", "usage", "user", "settings"};
 inline const std::vector<Entry> items[] = {
     {},
     {{"Vulkan fluid simulation", "12 min ago"},
@@ -49,7 +49,7 @@ inline const string questions[] = {"How many unique_ptrs can own the same object
 inline const string answers[] = {"Only one at a time.", "Work submitted to the GPU.",
                                  "To control edge flow and deformation.",
                                  "Positions in the 2D texture space."};
-enum Action { Collapse = 1, Search, Period, Review, Close, Reveal, Next, Motion, SwitchTheme, Page = 10, Theme = 20, Detail = 100 };
+enum Action { Collapse = 1, Search, Period, Review, Close, Reveal, Next, Motion, SwitchTheme, Page = 10, Theme = 30, Detail = 100 };
 struct State {
     int w = 1320, h = 840, page = 0, modal = 0, question = 0;
     bool compact = false, month = false, revealed = false;
@@ -109,7 +109,7 @@ struct State {
             revealed = false;
             if (++question == 4)
                 modal = 0;
-        } else if (a >= Page && a < Page + 10) {
+        } else if (a >= Page && a < Page + int(std::size(nav))) {
             page = a - Page;
             modal = 0;
         } else if (a >= Detail) {

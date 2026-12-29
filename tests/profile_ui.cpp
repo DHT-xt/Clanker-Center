@@ -121,7 +121,10 @@ int main(int argc, char **argv) {
     // The corner with the name leads to the profile.
     chat.queue.clear();
     press(find(Native::ProfileOpen));
-    assert(s.page == Native::ProfilePage);
+    assert(view->cornerMenu && s.page != Native::ProfilePage);
+    rest(260);
+    press(find(Native::CornerPick));
+    assert(s.page == Native::ProfilePage && !view->cornerMenu);
     view->pollProfile();
     assert(chat.queue.contains("\"profile\"") && chat.queue.contains("\"connections\""));
     draw("profile-loading");

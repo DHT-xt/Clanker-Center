@@ -10,8 +10,8 @@ size_t searchCaret = 0;
 bool searchOpen = false;
 Uint64 searchTyped = 0;
 Box searchBar() const {
-    // Centred on the window; only when the title or the style button is in the way does it use the gap.
-    const int left = s.side() + 268, right = s.w - 212, half = std::min(s.w / 2 - left, right - s.w / 2);
+    // Centred on the window; only when the title is in the way does it use the gap.
+    const int left = edge() + 268, right = s.w - 28, half = std::min(s.w / 2 - left, right - s.w / 2);
     const int w = half >= 150 ? std::min(560, half * 2) : std::min(560, right - left), mid = half >= 150 ? s.w / 2 : (left + right) / 2;
     return {mid - w / 2, 22, w, 40};
 }
@@ -58,13 +58,16 @@ void lookUp() {
                 if (row.state != "active") continue;
                 add({"chat", row.title, row.section.starts_with("category:") ? row.section.substr(9) : "", row.key});
             }
-    for (int p = 0; p < (s.live ? 10 : 7); ++p)
+    for (int p = 0; p < (s.live ? 11 : 7); ++p)
         if (!s.live || p != 2) add({"page", nav[p], p == 7 ? "Learning" : "", "", Page + p}); // Learning itself is only a folder.
+    if (s.live)
+        for (auto *section : projectList())
+            add({"project", section->title, "", section->id});
     if (s.live)
         for (auto &f : chat.details.files)
             add({"file", f.name, folderOf(f.path), f.id});
     for (int p = s.live ? 3 : 1; p < 7 && !words.empty(); ++p)
-        for (int i = 0; i < int(items[p].size()); ++i)
+        for (int i = 0; i < int(items[p].size()) && !(s.live && p == ProjectsPage); ++i)
             add({folded(nav[p]).substr(0, 8), items[p][i].title, items[p][i].sub, "", s.rowAction(p, i)});
     for (int i = 0; i < State::Looks; ++i)
         add({"style", State::lookName[i], State::lookNote[i], "", Theme + i});
@@ -85,10 +88,11 @@ void openFound(const Found &f) {
     s.modal = 0;
     s.revision++;
     if (f.kind == "chat") {
-        s.act(Page + 1);
-        chat.open(f.id);
+        goTo(f.id);
+    } else if (f.kind == "project") {
+        enterProject(f.id);
     } else if (f.kind == "file") {
-        s.act(Page + 1);
+        if (!chatsPage()) goTo(chat.key);
         for (auto &v : chat.details.files)
             if (v.id == f.id) {
                 if (v.view == "none") saveFile(v.id);
@@ -96,10 +100,12 @@ void openFound(const Found &f) {
                 break;
             }
     } else if (f.action == ChatNew) {
-        s.act(Page + 1);
-        chat.newChat();
-    } else
+        if (!inProject()) s.act(Page + 1);
+        chat.newChat(inProject() ? category(project) : "");
+    } else {
+        projectAction(f.action);
         s.act(f.action);
+    }
 }
 void moveFound(int by) {
     const int n = found.size();

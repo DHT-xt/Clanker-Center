@@ -198,7 +198,7 @@ void profilePage(int x, int w) {
 }
 bool profileAction(int a) {
     if (a < ProfileOpen || a > ProfileRefresh) return false;
-    if (a == ProfileOpen) s.act(Page + ProfilePage);
+    if (a == ProfileOpen) closeOverlays(), cornerMenu = true, cornerSince = tick();
     else if (a == ProfileRefresh) askConnections();
     else if (a == ProfileName) openForm({.kind = "me", .title = "Change your name", .note = mine.syncName ? "OpenClaw gets it too." : "Only in Clanker Center.", .fields = {{"Name", userName(), "Your name"}}});
     else if (a == ProfileNameBack) chat.tell({{"op", "profile-name"}, {"value", ""}});

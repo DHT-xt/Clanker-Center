@@ -808,7 +808,7 @@ bool usageAction(int a) {
         if (!use.open.empty()) askUsageDetail();
     } else if (name == "grow") use.cumulative = value == "1";
     else if (name == "chat") {
-        if (chat.find(value)) s.act(Page + 1), chat.open(value);
+        if (chat.find(value)) goTo(value);
         else use.saved = "This conversation is not in the chat list.", use.savedAt = SDL_GetTicks();
     }
     return true;

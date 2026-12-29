@@ -165,9 +165,9 @@ int main() {
     move(-1, -1);
     s.theme = State::Pso;
     paint(0);
-    const Box bar = box(Search), style = box(SwitchTheme);
+    const Box bar = box(Search);
     assert(std::abs(bar.x + bar.w / 2 - s.w / 2) <= 1 && bar.y < 30); // Centred at the very top
-    assert(style.x + style.w == s.w - 28 && style.y < 30 && bar.x + bar.w < style.x);
+    assert(std::none_of(view->hits.begin(), view->hits.end(), [](auto &h) { return h.second == SwitchTheme; }) && bar.x + bar.w <= s.w - 28); // The style is chosen in Settings.
     press(bar.x + 40, bar.y + 20);
     assert(s.modal == Search);
     settle();
@@ -251,7 +251,7 @@ int main() {
     for (auto [wide, compact] : {std::pair{1120, false}, {1120, true}, {1320, false}, {1692, false}, {2560, false}}) {
         s.w = wide, s.compact = compact;
         const Box b = view->searchBar();
-        assert(b.w >= 280 && b.x >= s.side() + 268 && b.x + b.w <= wide - 212);
+        assert(b.w >= 280 && b.x >= s.side() + 268 && b.x + b.w <= wide - 28);
     }
     view.reset();
     SDL_DestroyRenderer(r);

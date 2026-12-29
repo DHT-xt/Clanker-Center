@@ -32,6 +32,14 @@ void loadPrefs() {
     if (get("places", 1) < 2 && ankiSpot >= 2) ++ankiSpot; // Usage came in between
     treeShown = learningOpen;
     chat.agent = get("agent", string{"main"});
+    for (auto &v : get("collapsed", std::vector<string>{})) chat.collapsed.insert(v);
+    savedFolds = chat.collapsed;
+    if (const auto it = prefs.find("projects"); it != prefs.end() && it->is_array())
+        for (auto &v : *it)
+            if (v.is_object() && v.value("group", string{}).starts_with("category:")) projects.push_back({v["group"], v.value("picture", string{}), std::clamp(v.value("art", 0), 0, ProjectArts - 1)});
+    findGuest();
+    fontPick = get("font", string{}) == fontNames[1];
+    if (fontPick) useFont();
     if (const auto it = prefs.find("order"); it != prefs.end() && it->is_object())
         for (auto &[key, list] : it->items())
             if (list.is_array())
@@ -49,6 +57,10 @@ void savePrefs() {
     prefs["places"] = 2;
     prefs["agent"] = chat.agent;
     prefs["order"] = manual;
+    prefs["collapsed"] = savedFolds = chat.collapsed;
+    prefs["font"] = fontNames[fontPick];
+    prefs["projects"] = Json_t::array();
+    for (auto &p : projects) prefs["projects"].push_back({{"group", p.id}, {"picture", p.picture}, {"art", p.art}});
     prefs["studyChat"] = study.chat;
     prefs["assistant"] = study.assistant;
     prefs["lightCards"] = study.light;
@@ -131,15 +143,17 @@ void sidebarPages() {
         if (!moving) navLabel(row, b, here);
         const int cy = b.y + b.h / 2, cx = w - 28;
         if (row.page == 1 && s.live) {
-            const int fresh = unreadChats();
+            const int fresh = unreadHere(false);
             if (s.compact && fresh) unreadBall(56, b.y + 6, 6);
-            const int asks = chat.approvals.size() + chat.questions.size();
+            const int asks = asksHere(false);
             if (!s.compact && fresh) unreadBall(!asks ? cx : w - 52, cy, 10, fresh);
             if (!s.compact && asks) {
                 rect({w - 40, cy - 11, 24, 22}, accent, 11);
                 text(to_string(asks), cx, cy, 12, 0x16152e, true, 2);
             }
         }
+        if (row.page == ProjectsPage && s.live)
+            if (const int fresh = unreadHere(true) + asksHere(true)) s.compact ? unreadBall(56, b.y + 6, 6) : unreadBall(cx, cy, 10, fresh);
         if (s.compact || moving) {
         } else if (folder) {
             const int tx = cx - 1;

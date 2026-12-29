@@ -95,7 +95,7 @@ export function rosterHost({call, out, dir, picture, admin, origin = () => '', m
       }
       case 'child':
       case 'fork': {
-        const made = await call('sessions.create', {agentId: row.agent, parentSessionKey: row.key, emitCommandHooks: true, succeedsParent: false, ...m.action === 'fork' ? {fork: true, forkFrom: 'last-completed'} : {}}, 60000);
+        const made = await call('sessions.create', {agentId: row.agent, parentSessionKey: row.key, emitCommandHooks: true, succeedsParent: false, ...typeof m.value === 'string' && m.value ? {category: m.value} : {}, ...m.action === 'fork' ? {fork: true, forkFrom: 'last-completed'} : {}}, 60000);
         return {open: made.key ?? made.sessionKey};
       }
       case 'markdown': return {clip: await markdown(row.key)};

@@ -102,13 +102,16 @@ int main(int argc, char **argv) {
         draw();
         assert(!view->wantsText());
         clickAction(Close); // A click outside only closes the search.
-        assert(s.theme == State::Pso && !view->themeMenu && !s.modal);
+        assert(s.theme == State::Pso && !view->cornerMenu && !s.modal);
         s.act(Close);
         draw();
-        clickAction(SwitchTheme);
-        assert(view->themeMenu && !view->wantsText());
+        clickAction(Native::ProfileOpen);
+        assert(view->cornerMenu && !view->wantsText());
+        view->cornerSince -= 1000;
+        draw();
+        clickAction(Native::CornerPick + 1);
         clickAction(Theme + State::Jupiter);
-        assert(s.theme == State::Jupiter && !view->themeMenu && chat.draft().text == "Olá, ação 123\n");
+        assert(s.theme == State::Jupiter && s.page == Native::SettingsPage && !view->cornerMenu && chat.draft().text == "Olá, ação 123\n");
         s.act(Page);
         draw();
         assert(!view->wantsText());

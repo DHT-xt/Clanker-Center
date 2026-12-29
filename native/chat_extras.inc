@@ -461,7 +461,7 @@ bool extraAction(int a) {
                     cancelDictation();
                 chat.removeChat(confirm.id);
             } else
-                chat.removeGroup(category(confirm.id));
+                dropProject(confirm.id, true), chat.removeGroup(category(confirm.id));
             closeOverlays();
         }
     } else if (a >= ChatSteps) {

@@ -728,6 +728,7 @@ export function bridge(client, emit, files = {}) {
                                                               icon: string(s.icon).startsWith('<') || string(s.icon).startsWith('data:') ? '' : string(s.icon),
                                                               color: string(s.color),
                                                               child: !!s.parentSessionKey,
+                                                              parent: string(s.parentSessionKey),
                                                               owner: s.owner?.actor ? `${s.owner.actor.type}:${s.owner.actor.identity?.id ?? s.owner.actor.id}` : '',
                                                               send: string(s.effectiveCommunication?.send) || 'always',
                                                               receive: string(s.effectiveCommunication?.receive) || 'always',

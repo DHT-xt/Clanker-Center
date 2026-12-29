@@ -61,7 +61,7 @@ void image(const string &name, int x, int y, int w = 19, int h = 19, const SDL_F
     auto d = snapped(x, y, pw, ph);
     SDL_RenderTexture(r, t, nullptr, &d);
 }
-// Fonts: regular, bold, display serif, mono, condensed regular. Phase is a quarter-pixel offset.
+// Fonts: regular, bold, display serif, mono, condensed regular; 5 and 6 are always Noto Sans and Anthropic Sans. Phase is a quarter-pixel offset.
 Glyph &glyph(Uint32 ch, int size, int font, int phase = 0) {
     const Uint64 key = ch | Uint64(font) << 21 | Uint64(phase) << 24 | Uint64(size) << 26;
     if (auto it = glyphs.find(key); it != glyphs.end())
@@ -69,7 +69,8 @@ Glyph &glyph(Uint32 ch, int size, int font, int phase = 0) {
     auto &out = glyphs[key] = {};
     if (ch == 0xfe0e || ch == 0xfe0f || ch == 0x200d || ch == 0x200b || (ch >= 0x1f3fb && ch <= 0x1f3ff))
         return out; // Joiners and variation marks have no shape of their own.
-    auto f = face[font == 4 ? 0 : font];
+    auto f = font == 5 || (font == 6 && !guest[0]) ? noto[0] : font == 6 ? guest[0] : face[font == 4 ? 0 : font];
+    if (font < 7 && f != noto[0] && f != noto[1] && font != 2 && font != 3 && !FT_Get_Char_Index(f, ch)) f = noto[font == 1]; // What the chosen font lacks
     if (ch > 127 && !FT_Get_Char_Index(f, ch))
         // Pictographs prefer the colour font, everything else the symbol fonts.
         for (int i = 0; i < 4; ++i)

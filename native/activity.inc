@@ -73,7 +73,7 @@ int cadence() const override { // Characters move in steps; only live content ne
     if (s.modal == Search)
         return 120; // The cursor blinks.
     if (!busyView() && s.page) return 66; // Only the turning mark
-    return ascii() && !(s.live && s.page == AnkiPage && SDL_GetTicks() - cardMoved < 400) && !(s.page == 1 && (modelsMoving || (pageShown() && SDL_GetTicks() - pageMoved < 700))) ? 66 : 32;
+    return ascii() && !(s.live && s.page == AnkiPage && SDL_GetTicks() - cardMoved < 400) && !(chatsPage() && (modelsMoving || (pageShown() && SDL_GetTicks() - pageMoved < 700))) ? 66 : 32;
 }
 bool animated() const override { return (!s.paused && !s.modal) || busyView(); } // The mark in the corner always turns.
 bool busyView() const { // Something besides the mark is moving.
@@ -85,7 +85,7 @@ bool busyView() const { // Something besides the mark is moving.
     if (s.live && s.page == UsagePage && !s.modal && (use.loading || !use.data.is_object() || (!use.open.empty() && use.detail.is_null()))) return true;
     if (!s.live || s.modal || (s.page > 1 && !chatOn()))
         return false;
-    if (s.page == 1 && pageShown() && SDL_GetTicks() - pageMoved < 700)
+    if (chatsPage() && pageShown() && SDL_GetTicks() - pageMoved < 700)
         return true;
     if (chatOn() && (modelsMoving || chat.dictation != Conversations::Quiet || !chat.speechId.empty()))
         return true;

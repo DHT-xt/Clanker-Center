@@ -30,7 +30,7 @@ string studyLook;
 
 bool studying() const { return s.live && s.page == AnkiPage && !s.modal; }
 bool studyChat() const { return !study.chat.empty() && chat.key == study.chat; }
-bool chatOn() const { return s.live && !s.modal && (s.page == 1 || (s.page == AnkiPage && studySide.w > 0 && studyChat())); }
+bool chatOn() const { return s.live && !s.modal && (chatsPage() || (s.page == AnkiPage && studySide.w > 0 && studyChat())); }
 bool ownsKeys() const override { return studying(); }
 static string hex(Color c) {
     char out[8];
