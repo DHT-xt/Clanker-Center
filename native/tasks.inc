@@ -338,6 +338,63 @@ bool taskInput(SDL_Event &e) {
     return false;
 }
 // The profile: a year of days, like the one on GitHub ------------------------------
+// One day, in the red of the unread ball: little is dark and lets the card through, much is light and solid.
+// The fullest days are alive: a gradient wanders over all of them together, under a drift of very small points.
+void daySquare(float x, float y, float size, int level) {
+    const float corner = s.theme == State::Pso ? 2 : std::max(3.f, size / 4);
+    rect({int(x), int(y), int(size), int(size)}, ice, int(corner), 20);
+    if (!level) return;
+    static constexpr float light[] = {0, .16f, .38f, .60f, .88f}, solid[] = {0, .42f, .64f, .84f, 1};
+    const float time = float(std::fmod(spaceTime, 3600.)), half = .5f / scale;
+    auto wave = [&](float px, float py) { // 0 to 1, the same field for the whole year
+        return .5f + .5f * std::sin(px * .045f + py * .06f - time * 2.1f + 1.3f * std::sin(px * .017f - py * .03f + time * .6f));
+    };
+    auto tone = [&](float px, float py, float alpha) {
+        SDL_FColor c = red(light[level]);
+        if (level == 4) {
+            const float k = wave(px, py), hot = k * k;
+            const auto low = red(.88f); // Never darker than the level below
+            c = {low.r + (1 - low.r) * k, low.g + (.66f - low.g) * hot, low.b + (.62f - low.b) * hot, 1};
+        }
+        c.a = solid[level] * alpha;
+        return c;
+    };
+    // Rings from the middle out, so the gradient bends inside the square too.
+    constexpr int steps = 5, n = steps * 4;
+    const float rings[] = {.5f, 1, 1}, fade[] = {1, 1, 0}, mx0 = x + size / 2, my0 = y + size / 2;
+    std::array<SDL_Vertex, 1 + 3 * n> v;
+    std::array<int, n * 15> ix;
+    int c = 0;
+    v[0] = {{mx0, my0}, tone(mx0, my0, 1), {}};
+    for (int i = 0; i < n; ++i) {
+        const int q = i / steps;
+        const float a = (q - 1 + i % steps / float(steps - 1)) * 1.57079633f;
+        const float ex = (q < 2 ? size / 2 - corner : corner - size / 2) + corner * std::cos(a), ey = (q == 1 || q == 2 ? size / 2 - corner : corner - size / 2) + corner * std::sin(a);
+        for (int k = 0; k < 3; ++k) {
+            const float grow = k == 1 ? -half : k == 2 ? half : 0, px = mx0 + ex * rings[k] + grow * std::cos(a), py = my0 + ey * rings[k] + grow * std::sin(a);
+            v[1 + 3 * i + k] = {{px, py}, tone(px, py, fade[k]), {}};
+        }
+        const int u = 1 + 3 * i, w = 1 + 3 * ((i + 1) % n);
+        for (int j : {0, u, w, u, w, w + 1, u, w + 1, u + 1, u + 1, w + 1, w + 2, u + 1, w + 2, u + 2}) ix[c++] = j;
+    }
+    SDL_RenderGeometry(r, nullptr, v.data(), int(v.size()), ix.data(), c);
+    if (level < 4) return;
+    // Points of one or two real pixels. Each blinks by itself, so nothing reads as a character.
+    const int dots = std::clamp(int(size * scale / 4), 3, 6);
+    const float dot = std::max(1.f, std::round(size * scale / 16)) / scale, gap = (size - 2) / dots;
+    std::array<SDL_Vertex, 36 * 4> p;
+    std::array<int, 36 * 6> pi;
+    int np = 0, ni = 0;
+    for (int i = 0; i < dots * dots; ++i) {
+        const float px = x + 1 + gap * (i % dots + .5f), py = y + 1 + gap * (i / dots + .5f), seed = noise(int(px), int(py), 5);
+        const float shine = smooth(.5f + .5f * std::sin(time * (1.6f + 2.4f * seed) + seed * 40)) * (.25f + .75f * (1 - wave(px, py)));
+        const float l = std::round((px - dot / 2) * scale) / scale, t = std::round((py - dot / 2) * scale) / scale;
+        const SDL_FColor col{1, .90f, .86f, .62f * shine};
+        for (auto [dx, dy] : {std::pair{0.f, 0.f}, {dot, 0.f}, {dot, dot}, {0.f, dot}}) p[np++] = {{l + dx, t + dy}, col, {}};
+        for (int j : {0, 1, 2, 0, 2, 3}) pi[ni++] = np - 4 + j;
+    }
+    SDL_RenderGeometry(r, nullptr, p.data(), np, pi.data(), ni);
+}
 int streakCard(int x, int y, int w) {
     const int cell = std::clamp((w - 88) / 53, 11, 23), side = cell - 3, tall = 128 + cell * 7 + 40;
     const Box b{x, y, w, tall};
@@ -367,16 +424,8 @@ int streakCard(int x, int y, int w) {
     for (auto &[date, d] : deeds.days) most = std::max(most, weight(d));
     const char *week[] = {"Mon", "Wed", "Fri"};
     for (int i = 0; i < 3; ++i) text(week[i], left - 10, top + cell * (2 * i + 1) + side / 2, 11, dim, 0, 1);
-    auto square = [&](float cx, float cy, int level) {
-        const Box v{int(cx), int(cy), side, side};
-        const int k = s.theme == State::Pso ? 2 : std::max(3, side / 4);
-        static constexpr int glow[] = {0, 70, 125, 185, 255};
-        rect(v, ice, k, 20);
-        if (level && !ascii()) rect(v, ice, k, glow[level]);
-        if (level && ascii()) rect(v, ice, k, 16 * level);
-    };
+    auto square = [&](float cx, float cy, int level) { daySquare(cx, cy, side, level); };
     string month;
-    std::vector<std::tuple<float, float, int>> marks; // The black style writes the amount as a character.
     for (int i = 0; i < 53 * 7; ++i) {
         const string date = dateAdd(from, i);
         if (date > now) break;
@@ -394,7 +443,6 @@ int streakCard(int x, int y, int w) {
         const auto it = deeds.days.find(date);
         const int level = it == deeds.days.end() ? 0 : std::clamp(int(std::ceil(std::sqrt(weight(it->second) / most) * 4)), 1, 4);
         square(cx, cy, level);
-        if (level) marks.push_back({cx + side * .5f, cy + side * .5f, level});
         const Box v{cx, cy, side, side};
         if (date == now) frameLine(v, fg, 200);
         if (!drawingBackdrop && overlap({cx - 1, cy - 1, cell, cell}, mineBox).has(mx, my)) {
@@ -410,15 +458,7 @@ int streakCard(int x, int y, int w) {
     text("Study days, study reviews and Anki reviews count.", left, foot, 12, dim);
     const int lx = left + 53 * cell - 5 * cell - 40;
     text("Less", lx - 8, foot, 11, dim, 0, 1);
-    for (int i = 0; i < 5; ++i) {
-        square(lx + i * cell, foot - side / 2, i);
-        if (i) marks.push_back({lx + i * cell + side * .5f, float(foot), i});
-    }
+    for (int i = 0; i < 5; ++i) square(lx + i * cell, foot - side / 2, i);
     text("More", lx + 5 * cell + 5, foot, 11, dim);
-    if (ascii()) {
-        const auto &g = sheet(std::max(8, side - 1));
-        for (auto [cx, cy, level] : marks) put(g, " :+#@"[level], cx * scale - g.w * .5f, cy * scale - g.h * .5f, .45f + .137f * level);
-        flush(g);
-    }
     return tall;
 }

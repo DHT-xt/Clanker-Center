@@ -72,6 +72,7 @@ int cadence() const override { // Characters move in steps; only live content ne
         return 12;
     if (s.modal == Search)
         return 120; // The cursor blinks.
+    if (s.live && s.page == ProfilePage && !s.paused) return 33; // The fullest days of the year shimmer.
     if (!busyView() && s.page) return 66; // Only the turning mark
     return ascii() && !(s.live && s.page == AnkiPage && SDL_GetTicks() - cardMoved < 400) && !(chatsPage() && (modelsMoving || (pageShown() && SDL_GetTicks() - pageMoved < 700))) ? 66 : 32;
 }

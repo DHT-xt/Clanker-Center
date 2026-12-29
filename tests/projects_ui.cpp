@@ -606,6 +606,7 @@ int main(int argc, char **argv) {
     assert(view->usageHint.contains("\n"));
     move(-1, -1);
     for (int look = 0; look < State::Looks; ++look) s.theme = look, rest(200), draw("streak-" + to_string(look));
+    for (int i = 0; i < 3; ++i) rest(450), draw("shimmer-" + to_string(i));
     press(find(Page + Native::CoursePage));
     assert(!view->inCourse());
     for (int look = 0; look < State::Looks; ++look) s.theme = look, rest(200), draw("study-list-" + to_string(look));
