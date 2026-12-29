@@ -25,7 +25,8 @@ struct Conversations {
         Str state = "active", id{}, icon{}, color{}, owner{}, send = "always", receive = "always"; // State: active, snoozed or archived
         long long wake = 0;
         bool child = false;
-        Str parent{}; // The chat it came from
+        Str parent{}, category{}; // The chat it came from; its group, also while pinned
+        bool pinned = false;
     };
     struct Section {
         Str id, title;
@@ -554,6 +555,7 @@ struct Conversations {
         request({{"op", "select"}, {"key", key}});
     }
     std::function<void(const Json &)> usage; // Reports for the Usage page
+    std::function<void(const Json &)> course, pins; // Subjects being studied; what is attached to projects
     std::function<void(const Json &)> study; // Everything about Anki goes to its page.
     void leave() { // No conversation is open.
         remember();
@@ -620,6 +622,14 @@ struct Conversations {
             if (study) study(e);
             return;
         }
+        if (type.starts_with("course")) {
+            if (course) course(e);
+            return;
+        }
+        if (type == "pins" || type.starts_with("attach")) {
+            if (pins) pins(e);
+            return;
+        }
         if (type.starts_with("usage")) {
             if (usage) usage(e);
             return;
@@ -654,7 +664,7 @@ struct Conversations {
             for (auto &v : e.at("rows"))
                 rows.push_back({v.at("key"), v.at("title"), v.at("model"), v.at("agent"), v.at("active"),
                                 v.at("disabled"), v.at("updated"), v.at("section"), v.at("started"), v.value("unread", false), v.value("mark", Str{}),
-                                v.value("state", Str{"active"}), v.value("id", Str{}), v.value("icon", Str{}), v.value("color", Str{}), v.value("owner", Str{}), v.value("send", Str{"always"}), v.value("receive", Str{"always"}), v.value("wake", 0LL), v.value("child", false), v.value("parent", Str{})});
+                                v.value("state", Str{"active"}), v.value("id", Str{}), v.value("icon", Str{}), v.value("color", Str{}), v.value("owner", Str{}), v.value("send", Str{"always"}), v.value("receive", Str{"always"}), v.value("wake", 0LL), v.value("child", false), v.value("parent", Str{}), v.value("category", Str{}), v.at("section") == "pinned"});
             if (e.contains("limits")) {
                 imageLimit = e["limits"].at("image");
                 fileLimit = e["limits"].at("file");

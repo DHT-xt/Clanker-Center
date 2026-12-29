@@ -19,8 +19,8 @@ struct Entry {
     string title, sub;
 };
 inline const string nav[] = {"Overview", "Conversations", "Learning",  "Tasks",
-                             "Projects", "Library",       "Playground", "Anki", "Usage", "Profile", "Settings"};
-inline const string icons[] = {"home", "chat", "study", "tasks", "project", "book", "cube", "cards", "usage", "user", "settings"};
+                             "Projects", "Library",       "Playground", "Anki", "Usage", "Profile", "Settings", "Study"};
+inline const string icons[] = {"home", "chat", "study", "tasks", "project", "book", "cube", "cards", "usage", "user", "settings", "course"};
 inline const std::vector<Entry> items[] = {
     {},
     {{"Vulkan fluid simulation", "12 min ago"},

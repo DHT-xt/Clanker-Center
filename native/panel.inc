@@ -14,7 +14,7 @@ float sentScale = 0, moveX = -1, moveY = -1;
 Uint64 pageMoved = 0, sizeChanged = 0, savedAt = 0;
 
 int panelWidth(int room) const {
-    if (chat.key.empty() || panelMode == 2)
+    if ((chat.key.empty() && !(inProject() && chat.doc.open)) || panelMode == 2)
         return 0;
     const bool doc = panelDoc && chat.doc.open;
     if (!panelMode && !doc && room < 960)
@@ -22,7 +22,7 @@ int panelWidth(int room) const {
     return doc ? std::clamp(int(room * docShare), 340, std::max(340, room - 414)) : 320;
 }
 bool pageShown() const {
-    return chatsPage() && !s.modal && panelMode != 2 && panelDoc && chat.doc.open && chat.doc.live() && !chat.key.empty();
+    return chatsPage() && !s.modal && panelMode != 2 && panelDoc && chat.doc.open && chat.doc.live() && (!chat.key.empty() || inProject());
 }
 void showDoc(const string &id, const string &name, bool source = false, bool net = false, bool natural = false, bool reads = false, const string &backend = "xvfb") {
     if (pageTexture)
@@ -411,6 +411,12 @@ void sidePanel(Box b) {
         const bool preview = d.live() || d.view == "md", readable = d.view == "md" || d.view == "text";
         roundTool(tx, ty, DocSave, "download", "Download a copy");
         tx -= 34;
+        if (inProject()) {
+            hitAttach.push_back(d.id);
+            const bool on = attached(d.id);
+            roundTool(tx, ty, PinFile + int(hitAttach.size()) - 1, "pin", on ? "In this project. Click to take it out" : "Attach to this project", on);
+            tx -= 34;
+        }
         if (!d.path.empty() && (d.html || d.md || d.view == "image")) {
             roundTool(tx, ty, DocOpen, "expand", "Open in the default app");
             tx -= 34;
@@ -556,7 +562,8 @@ bool panelAction(int a) {
                 name = f.name;
         if (auto m = findMedia(pressedKey); m && name.empty())
             name = m->name;
-        showDoc(pressedKey, name);
+        if (chatsPage()) showDoc(pressedKey, name);
+        else if (!pressedKey.starts_with("local:") || !openFile(pressedKey.substr(6))) saveFile(pressedKey); // No panel beside a study chat
     } else if (a == DocOpen) {
         if (!d.path.empty() && !openFile(d.path))
             chat.notice = "Could not open the default app.";

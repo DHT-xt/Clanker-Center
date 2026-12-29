@@ -58,7 +58,7 @@ void portrait(const string &who, float x, float y, float size, const string &nam
         text(letter, cx, int(std::lround(cy)), std::max(9, int(size * .44f)), fg, true, 2);
     }
 }
-bool listed(const Conversations::Session &row) const { return row.state == chat.view && (chat.agents.size() < 2 || row.agent == chat.agent); }
+bool listed(const Conversations::Session &row) const { return row.state == chat.view && !courseOf(row.key) && (chat.agents.size() < 2 || row.agent == chat.agent); }
 int countRows(const string &agent, const string &state) const {
     return std::count_if(chat.rows.begin(), chat.rows.end(), [&](auto &row) { return row.state == state && (agent.empty() || row.agent == agent); });
 }
@@ -218,7 +218,7 @@ void formPanel() {
     if (!form.error.empty()) text(fit(form.error, b.w - 270, 12), b.x + 26, b.y + b.h - 36, 12, 0xff9aa8);
     chatButton({b.x + b.w - 236, b.y + b.h - 54, 98, 36}, ChatDismiss, "Cancel", !form.busy);
     const bool need = form.kind != "rename" && form.kind != "icon" && form.kind != "defaults";
-    chatButton({b.x + b.w - 128, b.y + b.h - 54, 102, 36}, FormSubmit, form.busy ? "Working…" : form.submit, !form.busy && (chat.online || form.kind == "me") && (!need || !Conversations::trimmed(form.fields[0].value).empty()), true);
+    chatButton({b.x + b.w - 128, b.y + b.h - 54, 102, 36}, FormSubmit, form.busy ? "Working…" : form.submit, !form.busy && (chat.online || form.kind == "me" || form.kind == "pin" || form.kind == "course") && (!need || !Conversations::trimmed(form.fields[0].value).empty()), true);
 }
 void submitForm() {
     if (form.busy || form.fields.empty()) return;
@@ -245,6 +245,18 @@ void submitForm() {
     }
     else if (form.kind == "project") {
         if (!saveProject()) return;
+    }
+    else if (form.kind == "project-group") {
+        if (!saveProjectGroup()) return;
+    }
+    else if (form.kind == "pin") {
+        for (auto &v : projectBy(project)->pins) if (v.path == form.key) v.name = value;
+        savePrefs();
+    }
+    else if (form.kind == "course") {
+        const string note = form.fields[1].value;
+        closeOverlays();
+        return startCourse(value, note);
     }
     else if (form.kind == "group-new") chat.request({{"op", "group"}, {"action", "create"}, {"value", value}, {"move", form.key}});
     else if (form.kind == "defaults") chat.request({{"op", "group"}, {"action", "defaults"}, {"name", form.key}, {"value", value}, {"worktree", form.toggle}});
@@ -324,11 +336,15 @@ std::vector<std::pair<string, long long>> snoozeTimes() const {
     if (monday != 1) out.push_back({"Next week", at(monday, 9)});
     return out;
 }
+string groupLabel(const Conversations::Section &section) const { // Where it is, when it belongs to a project
+    const auto *p = projectOf(section.id);
+    return !p ? section.title : p->home == section.id ? p->title : p->title + " / " + section.title;
+}
 std::vector<Entry> chatEntries(const Conversations::Session &row, const string &sub) {
     const bool main = row.key.ends_with(":main"), old = row.state == "archived";
     if (sub.empty()) {
         std::vector<Entry> v;
-        if (!row.child && !old) v.push_back({"pin", row.section == "pinned" ? "Unpin session" : "Pin session", "pin", "P"});
+        if (!row.child && !old) v.push_back({"pin", row.pinned ? "Unpin session" : "Pin session", "pin", "P"});
         v.push_back({"rename", "Rename…", "edit", "R"});
         v.push_back({"unread", chat.unread(row) ? "Mark as read" : "Mark as unread", chat.unread(row) ? "eye" : "circle", "U"});
         v.push_back({"link", "Copy link", "link", "C"});
@@ -354,7 +370,7 @@ std::vector<Entry> chatEntries(const Conversations::Session &row, const string &
     if (sub == "sub:group") {
         std::vector<Entry> v;
         for (auto &section : chat.sections)
-            if (section.id.starts_with("category:")) v.push_back({"group:" + category(section.id), section.title, "folder"}), v.back().check = row.section == section.id;
+            if (section.id.starts_with("category:")) v.push_back({"group:" + category(section.id), groupLabel(section), projectOf(section.id) && projectOf(section.id)->home == section.id ? "project" : "folder"}), v.back().check = row.section == section.id;
         v.push_back({"group-new", "New group…", "plus"});
         v.back().rule = v.size() > 1;
         if (row.section.starts_with("category:")) v.push_back({"group:", "Remove from group", "close"});
@@ -396,29 +412,66 @@ std::vector<Entry> chatEntries(const Conversations::Session &row, const string &
     }
     return {};
 }
-std::vector<Entry> groupEntries(const string &) {
-    const Entry sort{"group-sort", "Sort by recent again", "sort"};
-    const bool sorted = manual.contains(manualKey(menuSection));
-    if (!menuSection.starts_with("category:")) return {sort};
-    if (isProject(menuSection)) {
-        std::vector<Entry> v{{"project", "Photo, effect and title…", "palette"}, {"defaults", "New session defaults", "settings"}, {"project-drop", "Move back to Conversations", "chat"}, {"group-archive", "Archive all", "archive"}, {"group-delete", "Delete project", "trash"}};
-        v[3].danger = v[4].danger = v[2].rule = v[3].rule = true;
-        v[3].can = std::any_of(chat.rows.begin(), chat.rows.end(), [&](auto &row) { return row.section == menuSection && listed(row) && row.state == "active"; });
-        if (sorted) v.insert(v.begin() + 2, sort);
+std::vector<Entry> groupEntries(const string &sub) {
+    if (menuSection.starts_with("course:")) return {{"course-delete", "Delete study…", "trash", "", "", "", true}};
+    if (menuSection.starts_with("pin:")) {
+        std::vector<Entry> v{{"pin-open", "Open", "play"}, {"pin-rename", "Rename…", "edit"}, {"pin-folder", "Open its folder", "folder"}, {"pin-drop", "Remove from project", "close"}};
+        v[3].rule = true;
         return v;
     }
-    std::vector<Entry> v{{"defaults", "New session defaults", "settings"}, {"group-rename", "Rename group", "edit"}, {"group-new", "New group", "folder"}, {"group-archive", "Archive all", "archive"}, {"group-delete", "Delete group", "trash"}};
-    v[3].danger = v[4].danger = v[3].rule = true;
-    v[3].can = std::any_of(chat.rows.begin(), chat.rows.end(), [&](auto &row) { return row.section == menuSection && listed(row) && row.state == "active"; });
-    if (sorted) v.insert(v.begin() + 3, sort);
-    v.insert(v.begin(), {"project", "Create a new project", "project"});
-    v[1].rule = true;
+    const auto *p = projectBy(menuSection);
+    const string section = p ? p->home : menuSection;
+    const Entry sort{"group-sort", "Sort by recent again", "sort"};
+    const bool sorted = manual.contains(manualKey(section));
+    if (!section.starts_with("category:")) return {sort};
+    std::vector<Entry> v;
+    if (sub == "sub:add") { // Groups that are still in Conversations
+        for (auto &one : chat.sections)
+            if (one.id.starts_with("category:") && !owned(one.id)) v.push_back({"take:" + one.id, one.title, "folder"});
+        return v;
+    }
+    const auto *in = projectOf(section);
+    if (sub == "sub:project") {
+        for (auto &one : projects) if (&one != in) v.push_back({"put:" + one.id, one.title, "project"});
+        return v;
+    }
+    const bool any = std::any_of(chat.rows.begin(), chat.rows.end(), [&](auto &row) { return inSection(row, menuSection) && listed(row) && row.state == "active"; });
+    if (p) {
+        const bool free = std::any_of(chat.sections.begin(), chat.sections.end(), [&](auto &one) { return one.id.starts_with("category:") && !owned(one.id); });
+        v = {{"project", "Photo, effect and title…", "palette"}, {"project-group", "New group…", "folder"}};
+        v.back().rule = true;
+        if (free) v.push_back({"sub:add", "Add a group from Conversations", "plus"});
+        v.push_back({"defaults", "New session defaults", "settings"});
+        if (sorted) v.push_back(sort);
+        v.push_back({"group-archive", "Archive all", "archive"});
+        v.back().rule = v.back().danger = true, v.back().can = any;
+        v.push_back({"project-drop", "Delete project…", "trash"});
+        v.back().danger = true;
+        return v;
+    }
+    if (in) v.push_back({"project-leave", "Move to Conversations", "chat"});
+    else v.push_back({"project", "Create a new project", "project"});
+    if (int(projects.size()) > (in ? 1 : 0)) v.push_back({"sub:project", in ? "Move to another project" : "Move to a project", "project"});
+    const size_t own = v.size();
+    v.insert(v.end(), {{"defaults", "New session defaults", "settings"}, {"group-rename", "Rename group", "edit"}});
+    v[own].rule = true;
+    if (!in) v.push_back({"group-new", "New group", "folder"});
+    if (sorted) v.push_back(sort);
+    v.push_back({"group-archive", "Archive all", "archive"});
+    v.back().rule = v.back().danger = true, v.back().can = any;
+    v.push_back({"group-delete", "Delete group", "trash"});
+    v.back().danger = true;
     return v;
+}
+bool menuStands() const { // What the menu was opened for is still there
+    if (menuSection.starts_with("course:")) return const_cast<Native *>(this)->courseBy(menuSection.substr(7));
+    if (menuSection.starts_with("pin:")) return inProject() && std::any_of(nowProject()->pins.begin(), nowProject()->pins.end(), [&](auto &v) { return v.path == menuSection.substr(4); });
+    return projectBy(menuSection) || std::any_of(chat.sections.begin(), chat.sections.end(), [&](auto &v) { return v.id == menuSection; });
 }
 void sessionMenu() { // Submenus open beside their entry, like a tree
     const auto *row = menuKey.empty() ? nullptr : chat.find(menuKey);
-    if (menuSection.empty() ? !row : std::none_of(chat.sections.begin(), chat.sections.end(), [&](auto &v) { return v.id == menuSection; })) return closeOverlays();
-    const bool ready = chat.online && chat.write;
+    if (menuSection.empty() ? !row : !menuStands()) return closeOverlays();
+    const bool ready = (chat.online && chat.write) || menuSection.starts_with("pin:") || menuSection.starts_with("course:");
     shield();
     menuGroups.clear();
     int x = menuX, y = menuY;
@@ -492,7 +545,7 @@ void runMenu(const string &id) {
     const auto *found = chat.find(key);
     if (id.starts_with("sub:")) { // Also by click
         for (size_t level = 0; level <= menuPath.size(); ++level)
-            for (auto &e : found ? chatEntries(*found, level ? menuPath[level - 1] : "") : std::vector<Entry>{})
+            for (auto &e : found ? chatEntries(*found, level ? menuPath[level - 1] : "") : groupEntries(level ? menuPath[level - 1] : ""))
                 if (e.id == id) return openBranch(level, id);
         return;
     }
@@ -511,7 +564,7 @@ void runMenu(const string &id) {
         if (id == "delete") return askDelete(true);
         if (id == "archive" && row.state != "archived" && row.active) return ask("archive-chat", key, row.title);
         closeOverlays();
-        if (id == "pin") sessionDo(key, "pin", row.section != "pinned");
+        if (id == "pin") sessionDo(key, "pin", !row.pinned);
         else if (id == "unread") {
             const bool mark = !chat.unread(row);
             if (mark) chat.held = key; // Stays unread while this chat is open, until it is opened again.
@@ -519,7 +572,7 @@ void runMenu(const string &id) {
             sessionDo(key, "unread", mark);
         } else if (id == "link") copyText(chatAddress(key), "Link copied");
         else if (id == "browser") openLink(chatAddress(key));
-        else if (id == "child" || id == "fork") sessionDo(key, id, isProject(row.section) ? Json_t(category(row.section)) : Json_t()), say(id == "fork" ? "Forking…" : "Creating a child session…");
+        else if (id == "child" || id == "fork") sessionDo(key, id, owned(row.section) ? Json_t(category(row.section)) : Json_t()), say(id == "fork" ? "Forking…" : "Creating a child session…");
         else if (id.starts_with("owner:")) sessionDo(key, "owner", after("owner:"));
         else if (id.starts_with("group:")) chat.move(key, after("group:"));
         else if (id.starts_with("snooze:")) sessionDo(key, "snooze", std::stoll(after("snooze:")));
@@ -533,14 +586,29 @@ void runMenu(const string &id) {
         else if (id.starts_with("receive:")) sessionDo(key, "receive", after("receive:"));
         return;
     }
-    const string name = category(section);
-    if (id == "group-sort") return closeOverlays(), manual.erase(manualKey(section)), savePrefs();
+    if (section.starts_with("course:")) return ask("course", section.substr(7), courseBy(section.substr(7))->title);
+    if (section.starts_with("pin:")) {
+        const string path = section.substr(4);
+        closeOverlays();
+        if (id == "pin-open") openPin(path);
+        else if (id == "pin-folder") openFile(path.substr(0, path.rfind('/')));
+        else if (id == "pin-drop") dropPin(path);
+        else for (auto &v : nowProject()->pins) if (v.path == path) return openForm({.kind = "pin", .key = path, .title = "Name in this project", .note = "The file keeps its own name.", .fields = {{"Name", v.name, "Name"}}});
+        return;
+    }
+    const auto *p = projectBy(section);
+    const string group = p ? p->home : section, name = category(group);
+    if (id == "group-sort") return closeOverlays(), manual.erase(manualKey(group)), savePrefs();
     if (id == "project") return openProjectForm(section);
-    if (id == "project-drop") return closeOverlays(), dropProject(section);
+    if (id == "project-drop") return ask("project", section, p->title);
+    if (id == "project-group") return project = section, openForm({.kind = "project-group", .key = section, .title = "New group in " + p->title, .submit = "Create", .fields = {{"Name", "", "Group name"}}});
+    if (id.starts_with("take:")) return closeOverlays(), moveGroup(id.substr(5), section), say(category(id.substr(5)) + " is in " + projectBy(section)->title + " now");
+    if (id.starts_with("put:")) return closeOverlays(), moveGroup(section, id.substr(4)), say(name + " is in " + projectBy(id.substr(4))->title + " now", "open-project", {id.substr(4)});
+    if (id == "project-leave") return closeOverlays(), moveGroup(section, ""), say(name + " is in Conversations now");
     if (id == "group-rename") return openForm({.kind = "group-rename", .key = name, .title = "Rename group", .fields = {{"Name", name, "Group name"}}});
     if (id == "group-new") return openForm({.kind = "group-new", .title = "New group", .submit = "Create", .fields = {{"Name", "", "Group name"}}});
     if (id == "group-delete") return askDelete(false);
-    if (id == "group-archive") return ask("archive-group", section, name);
+    if (id == "group-archive") return ask("archive-group", section, p ? p->title : name);
     if (id == "defaults") {
         closeOverlays();
         chat.request({{"op", "group-defaults"}, {"name", name}});
@@ -609,7 +677,7 @@ void peopleEvent(const Json_t &e) {
             for (auto &k : keys) moveOn(k);
         } else if (action == "group-create") {
             if (!key.empty()) chat.move(key, value);
-            say("Group created");
+            if (const auto *p = projectOf("category:" + value.get<string>()); !p || p->home != "category:" + value.get<string>()) say("Group created"); // The home of a project is not worth a word.
         } else if (action == "group-defaults") say("Saved for new sessions in this group");
         else if (action == "owner") say("Reassigned");
     }

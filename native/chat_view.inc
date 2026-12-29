@@ -109,7 +109,31 @@ enum {
     SettingsFont = 17110,
     SettingsFontAdd = 17114,
     ProjectArt = 17120,
-    ProjectRow = 18000
+    ProjectNew = 17130,
+    ProjectGroupNew,
+    CourseNew = 17140,
+    CourseTopics,
+    CourseFix,
+    CoursePlan,
+    CourseMake,
+    CoursePrepare,
+    CourseMistakes,
+    CourseCheck,
+    CourseAgain,
+    CourseNext,
+    CourseResume,
+    CourseTalk,
+    CourseSpan = 17160,
+    CourseStart = 17164,
+    CourseWeek = 17168,
+    CourseMinutes = 17172,
+    ProjectRow = 18000,
+    PinRow = 18400,  // Attached to the project
+    PinFile = 18600, // Attach it, or take it out again
+    CourseRow = 19000,
+    CourseDayRow = 19500,
+    CourseTopic = 20000,
+    CourseOption = 20200 // Eight for each question
 };
 std::set<string> savedFolds; // As in the preferences
 std::vector<string> hitKeys, hitLinks, hitMedia, hitFiles, hitDecisions, hitModels, hitTools, hitSpeech, hitSteps, hitFilesTouched, hitActivity, hitPreview, hitSave, menuGroups;
@@ -123,6 +147,12 @@ std::vector<string> modelPickerHits;
 // Stable identity for a dynamic target. Updates can reorder rows between press and release.
 string target(int a) const {
     auto at = [](auto &list, int i) { return i < int(list.size()) ? list[i] : string{}; };
+    if (a >= CourseOption) return courseId + ':' + to_string(lesson.day);
+    if (a >= CourseTopic) return at(hitTopics, a - CourseTopic);
+    if (a >= CourseDayRow) return a - CourseDayRow < int(hitDays.size()) ? to_string(hitDays[a - CourseDayRow]) : string{};
+    if (a >= CourseRow) return at(hitCourses, a - CourseRow);
+    if (a >= PinFile) return at(hitAttach, a - PinFile);
+    if (a >= PinRow) return at(hitPins, a - PinRow);
     if (a >= ProjectRow) return at(hitProjects, a - ProjectRow);
     if (a >= ProfileOpen) return {};
     if (a >= UsageItem) return at(hitUsage, a - UsageItem);
@@ -274,6 +304,7 @@ void chatRow(Box b, int i, bool home, Box clip) {
         const SDL_FRect stripe{float(b.x + 3), float(b.y + 9), 3, float(b.h - 18)};
         SDL_RenderFillRect(r, &stripe);
     }
+    if (row.pinned && row.section != "pinned" && !home) icon("pin", l - 1, y - 17, 13, ice), l += 17;
     if (!row.icon.empty() && !home) text(row.icon, l, y - 10, 14, fg), l += measure(row.icon, 14) + 7;
     int tw = b.x + b.w - l - (home && fresh ? 80 : 57);
     text(fit(row.title, tw, 14, true), l, home ? y : y - 10, 14, fg, true);
@@ -294,7 +325,7 @@ void chatRow(Box b, int i, bool home, Box clip) {
 }
 void sectionHeader(Box b, int i, Box clip) {
     const auto &section = chat.sections[i];
-    bool closed = foldedSection(section.id), busy = false;
+    bool closed = chat.collapsed.contains(section.id), busy = false;
     int count = 0;
     for (auto &row : chat.rows)
         if (row.section == section.id && listed(row)) {
@@ -318,28 +349,20 @@ void sectionHeader(Box b, int i, Box clip) {
         addButton(plus, ChatSectionNew + i, true, clip, true);
     text(to_string(count), b.x + b.w - 36, cy, 12, dim, false, 1);
 }
-std::vector<int> shownRows(const string &section, std::map<int, Twig> &twigs) const {
-    if (!inProject()) return rowsOf(section);
-    std::vector<int> out;
-    for (auto &v : twigsOf(section)) out.push_back(v.row), twigs[v.row] = v;
-    return out;
-}
 void roster(Box b) {
-    const bool tree = inProject();
-    const int header = tree ? 44 : 36, item = tree ? 52 : 57;
-    std::map<int, Twig> twigs; // Only in a project
+    constexpr int header = 36, item = 57;
     auto each = [&](auto &&visit) {
         int y = 0;
         for (int k = 0; k < int(chat.sections.size()); ++k) {
             if (!sectionShown(chat.sections[k].id)) continue;
             visit(true, k, y);
             y += header;
-            if (!foldedSection(chat.sections[k].id) && !(carry.on && carry.group)) // Moving a group, only headers are in the way.
-                for (int i : shownRows(chat.sections[k].id, twigs)) {
+            if (!chat.collapsed.contains(chat.sections[k].id) && !(carry.on && carry.group)) // Moving a group, only headers are in the way.
+                for (int i : rowsOf(chat.sections[k].id)) {
                     visit(false, i, y);
                     y += item;
                 }
-            y += tree ? 4 : 6;
+            y += 6;
         }
         return y;
     };
@@ -362,23 +385,9 @@ void roster(Box b) {
         if (head) under = chat.sections[i].id;
         slots.push_back({head, head ? under : chat.rows[i].key, under, {b.x, y, b.w - 7, (head ? header : item) - 3}});
         if (y >= b.y + b.h || y + item <= b.y) return;
-        if (head && tree)
-            projectHeader({b.x, y, b.w - 7, header - 3}, i, b);
-        else if (head)
+        if (head)
             sectionHeader({b.x, y, b.w - 7, header - 3}, i, b);
-        else if (tree) {
-            const auto twig = twigs.at(i);
-            const int stem = b.x + 12 + twig.depth * 20, left = stem + 14;
-            // A stem runs from the row above, or from the chat it came from, down to this one.
-            int above = y - 8;
-            for (size_t k = slots.size() - 1; k-- > 0;) {
-                if (slots[k].head) { above = slots[k].box.y + slots[k].box.h - 6; break; }
-                const auto up = std::find_if(twigs.begin(), twigs.end(), [&](auto &v) { return chat.rows[v.first].key == slots[k].id; });
-                if (up != twigs.end() && up->second.depth <= twig.depth) { above = up->second.depth < twig.depth ? slots[k].box.y + slots[k].box.h - 4 : slots[k].box.y + slots[k].box.h / 2; break; }
-            }
-            branch(stem, above, y + (item - 3) / 2, left + 2, twig.last);
-            chatRow({left, y, b.x + b.w - 7 - left, item - 3}, i, false, b);
-        } else
+        else
             chatRow({b.x, y, b.w - 7, item - 3}, i, false, b);
         if (carry.on && carry.id == slots.back().id) rect(slots.back().box, base, 13, 165); // The place it left
     });
@@ -413,6 +422,7 @@ void recent(Box b) {
 #include "people.inc"
 #include "arrange.inc"
 #include "rich_text.inc"
+#include "course.inc"
 #include "panel.inc"
 #include "search.inc"
 #include "chat_settings.inc"
@@ -519,12 +529,13 @@ void compose(Box b, int grown) {
     const bool may = chat.sendable() && (!draft.files.empty() || draft.text.find_first_not_of(" \t\r\n") != string::npos);
     const Box go = slim ? Box{b.x + b.w - 42, base + 20, 42, 40} : Box{b.x + b.w - 92, base + 20, 92, 40};
     // While a reply is being written both are here: Send adds to it, Stop ends it.
-    const Box halt{go.x, base + 42, go.w, 36}, send = stop ? Box{go.x, base + 1, go.w, 36} : go;
+    const int bw = slim ? 36 : 78, bx = go.x + (go.w - bw) / 2;
+    const Box halt{bx, base + 47, bw, 30}, send = stop ? Box{bx, base + 3, bw, 30} : go;
     chatButton(send, ChatSend, slim ? "" : "Send", may, true);
-    if (slim) icon("arrow", send.x + 12, send.y + (send.h - 18) / 2, 18, may ? ink : dim);
+    if (slim) icon("arrow", send.x + (send.w - 18) / 2, send.y + (send.h - 18) / 2, 18, may ? ink : dim);
     if (stop) {
-        chatButton(halt, ChatStop, slim ? "" : "Stop", chat.online);
-        if (slim) icon("stop", halt.x + 12, halt.y + 9, 18, chat.online ? fg : dim);
+        redButton(halt, ChatStop, slim ? "" : "Stop", chat.online);
+        if (slim) icon("stop", halt.x + 10, halt.y + 7, 16, 0xffffff);
     }
     string status = chat.dictation != Conversations::Quiet ? voiceStatus()
                     : !chat.notice.empty()           ? chat.notice
@@ -591,14 +602,17 @@ void conversations(int x, int w) {
     auto row = chat.find(chat.key);
     // A quick load keeps the page in place; only a slow one is worth announcing.
     if (!row || (chat.loading && SDL_GetTicks() - chat.opened > 400)) {
+        const bool bare = inProject() && !tally(*nowProject()).chats;
         markLarge(mid, 83 + h / 2 - 142, std::min(122, h / 2 - 170));
         text(chat.loading   ? "Loading conversation…"
              : !chat.online ? "OpenClaw Gateway"
+             : bare          ? "Nothing here yet"
                             : "Choose a conversation",
              mid, 83 + h / 2 + 9, 22, fg, true, 2);
         string sub = !chat.notice.empty() ? chat.notice
                      : chat.loading       ? "Reading history from OpenClaw"
                      : !chat.online       ? "Connecting to the local Gateway…"
+                     : bare               ? "Start a new chat, or add a group to this project."
                                           : "Open an existing chat or start a new one.";
         text(fit(sub, pw - 42, 14), mid, 83 + h / 2 + 47, 14, dim, false, 2);
         if (int card = approvalHeight(pw - 36))
@@ -863,7 +877,7 @@ void activate(int a) {
         return;
     if (a == SearchFrame)
         return;
-    if (profileAction(a) || usageAction(a) || settingsAction(a) || projectAction(a)) return;
+    if (profileAction(a) || usageAction(a) || settingsAction(a) || projectAction(a) || courseAction(a)) return;
     if (a >= SearchPick) {
         const auto chosen = found[a - SearchPick];
         return openFound(chosen);
@@ -874,8 +888,7 @@ void activate(int a) {
         if (!openLink(pressedKey))
             chat.notice = "Could not open the link in your browser.";
     } else if (a >= ChatSection && a < ChatRow) {
-        if (inProject() && pressedKey != project) enterProject(pressedKey);
-        else if (!chat.collapsed.erase(pressedKey))
+        if (!chat.collapsed.erase(pressedKey))
             chat.collapsed.insert(pressedKey);
     } else if (a >= ChatRow) {
         if (chat.find(pressedKey) && chat.online) {
@@ -884,7 +897,7 @@ void activate(int a) {
     } else if (a == ChatRefresh)
         chat.refresh();
     else if (a == ChatNew)
-        chat.newChat(inProject() ? category(project) : "");
+        chat.newChat(inProject() ? category(nowProject()->home) : "");
     else if (a == ChatSend)
         chat.send();
     else if (a == ChatStop)
@@ -918,6 +931,9 @@ bool poll() override {
     pollUsage();
     pollProfile();
     pollFonts();
+    pollPins();
+    pollCourse();
+    chat.pins = [this](const Json_t &e) { pinEvent(e); };
     if (prefs.is_object() && chat.collapsed != savedFolds) savePrefs(); // Folded groups stay folded next time.
     pollModel();
     change |= pollCard();

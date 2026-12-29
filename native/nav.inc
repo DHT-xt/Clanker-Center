@@ -35,8 +35,15 @@ void loadPrefs() {
     for (auto &v : get("collapsed", std::vector<string>{})) chat.collapsed.insert(v);
     savedFolds = chat.collapsed;
     if (const auto it = prefs.find("projects"); it != prefs.end() && it->is_array())
-        for (auto &v : *it)
-            if (v.is_object() && v.value("group", string{}).starts_with("category:")) projects.push_back({v["group"], v.value("picture", string{}), std::clamp(v.value("art", 0), 0, ProjectArts - 1)});
+        for (auto &v : *it) try {
+                const string home = v.value("home", v.value("group", string{}));
+                if (!home.starts_with("category:")) continue;
+                // Before 0.19 a project was a single group. That group becomes its home.
+                Project p{v.value("id", "project:" + home.substr(9)), v.value("title", home.substr(9)), v.value("picture", string{}), home, std::clamp(v.value("art", 0), 0, ProjectArts - 1), v.value("groups", std::vector<string>{})};
+                for (auto &pin : v.value("pins", Json_t::array())) p.pins.push_back({pin.at("path"), pin.at("name"), pin.at("view"), pin.value("from", "local:" + pin.at("path").get<string>())});
+                if (!projectBy(p.id)) projects.push_back(std::move(p));
+            } catch (const Json_t::exception &) {
+            }
     findGuest();
     fontPick = get("font", string{}) == fontNames[1];
     if (fontPick) useFont();
@@ -60,7 +67,11 @@ void savePrefs() {
     prefs["collapsed"] = savedFolds = chat.collapsed;
     prefs["font"] = fontNames[fontPick];
     prefs["projects"] = Json_t::array();
-    for (auto &p : projects) prefs["projects"].push_back({{"group", p.id}, {"picture", p.picture}, {"art", p.art}});
+    for (auto &p : projects) {
+        Json_t pins = Json_t::array();
+        for (auto &v : p.pins) pins.push_back({{"path", v.path}, {"name", v.name}, {"view", v.view}, {"from", v.from}});
+        prefs["projects"].push_back({{"id", p.id}, {"title", p.title}, {"home", p.home}, {"groups", p.groups}, {"pins", pins}, {"picture", p.picture}, {"art", p.art}});
+    }
     prefs["studyChat"] = study.chat;
     prefs["assistant"] = study.assistant;
     prefs["lightCards"] = study.light;
@@ -90,6 +101,7 @@ void branch(int x, int top, int bottom, int to, bool last) { // The line that ti
     rect({x, top, 1, bottom - top + 1}, ice, 0, 90);
     rect({x, bottom, to - x, 1}, ice, 0, 90);
 }
+int folderTall() const { return int(std::lround((ankiSpot < 0 ? 72 : 36) * treeShown)); } // Study, and Anki unless it was dragged out
 int navPitch = 42; // Height of one row
 static bool workspaceRow(const NavRow &row) { return !row.child && (row.page < 4 || row.page == UsagePage); }
 void navLabel(const NavRow &row, Box b, bool strong) {
@@ -109,7 +121,7 @@ void sidebarPages() {
     std::vector<int> pages = s.live ? std::vector<int>{0, 1, UsagePage, 2, 3} : std::vector<int>{0, 1, 2, 3};
     if (s.live && ankiSpot >= 0) pages.insert(pages.begin() + std::min(ankiSpot, 5), AnkiPage);
     // Every row fits above the daily progress, also in the smallest window.
-    const int room = s.h - 262 - 105 - 44 - 36, rows = int(pages.size()) + 3;
+    const int room = s.h - 262 - 105 - 44 - 36, rows = int(pages.size()) + 4;
     navPitch = s.compact ? 42 : std::clamp(room / rows, 33, 42);
     const int tall = navPitch - 2;
     int y = 105, treeTop = 0;
@@ -118,8 +130,14 @@ void sidebarPages() {
         y += navPitch;
         if (p == 2 && s.live) {
             treeTop = y;
-            if (treeShown > .02f && ankiSpot < 0) navRows.push_back({Page + AnkiPage, AnkiPage, {s.compact ? left + 3 : left + 26, y - 2, s.compact ? 38 : wide - 26, 34}, true});
-            y += int(std::lround(36 * treeShown));
+            int at = y - 2;
+            if (treeShown > .02f)
+                for (int child : {CoursePage, AnkiPage}) {
+                    if (child == AnkiPage && ankiSpot >= 0) continue;
+                    navRows.push_back({Page + child, child, {s.compact ? left + 3 : left + 26, at, s.compact ? 38 : wide - 26, 34}, true});
+                    at += 36;
+                }
+            y += folderTall();
         }
     }
     const int create = y + 44;
@@ -131,11 +149,11 @@ void sidebarPages() {
     for (const auto &row : navRows) {
         const Box b = row.box;
         if (row.child) { // Slides out from under its folder
-            const SDL_Rect clip{0, treeTop - 4, w + 20, int(std::lround(38 * treeShown)) + 2};
+            const SDL_Rect clip{0, treeTop - 4, w + 20, folderTall() + 4};
             SDL_SetRenderClipRect(r, &clip);
-            if (!s.compact) branch(left + 23, treeTop - 6, b.y + b.h / 2, b.x + 6, true);
+            if (!s.compact) branch(left + 23, row.page == CoursePage ? treeTop - 6 : b.y - 18, b.y + b.h / 2, b.x + 6, row.page == AnkiPage || ankiSpot >= 0);
         }
-        const bool folder = row.action == NavLearning, inside = folder && s.page == AnkiPage && ankiSpot < 0 && !learningOpen;
+        const bool folder = row.action == NavLearning, inside = folder && ((s.page == AnkiPage && ankiSpot < 0) || s.page == CoursePage) && !learningOpen;
         const bool here = row.page == s.page || inside, over = (row.child && treeShown < .9f ? false : hit(b, row.action)) && !navDrag;
         const bool moving = navDrag && row.page == AnkiPage;
         if (!moving) here ? surface(b, b.h / 2, Glass::Selected, over, pressed == row.action) : glow(b, b.h / 2, over, pressed == row.action);
@@ -160,16 +178,11 @@ void sidebarPages() {
             for (int k = 0; k < 5; ++k)
                 treeShown > .5f ? rect({tx - 4 + k, cy - 2 + k, 9 - 2 * k, 1}, over ? fg : ice) : rect({tx - 2 + k, cy - 4 + k, 1, 9 - 2 * k}, over ? fg : ice);
             if (treeShown < .5f && ankiSpot < 0 && study.due > 0) countPill(cx - 30, cy, study.due > 999 ? "999+" : to_string(study.due));
+        } else if (row.page == CoursePage) {
+            if (const int due = coursesDue()) countPill(cx, cy, to_string(due));
         } else if (row.page == AnkiPage && study.due > 0) countPill(cx, cy, study.due > 999 ? "999+" : to_string(study.due));
         else if (row.page == 3 || (row.page == 2 && !s.live)) countPill(cx, cy, row.page == 2 ? "4" : to_string(s.todo()));
         if (row.child) SDL_SetRenderClipRect(r, nullptr);
-    }
-    if (s.live && ankiSpot >= 0 && treeShown > .02f && !s.compact) {
-        const SDL_Rect clip{0, treeTop - 4, w, int(std::lround(38 * treeShown))};
-        SDL_SetRenderClipRect(r, &clip);
-        branch(left + 23, treeTop - 6, treeTop + 15, left + 32, true);
-        text("Drop an app here", left + 42, treeTop + 15, 12, dim);
-        SDL_SetRenderClipRect(r, nullptr);
     }
 }
 void navGhost() { // The dragged application, above everything else
@@ -180,7 +193,7 @@ void navGhost() { // The dragged application, above everything else
         for (auto &row : navRows)
             if (workspaceRow(row)) {
                 if (seen++ == navDrop) break;
-                y = row.box.y + navPitch + (row.page == 2 ? int(std::lround(36 * treeShown)) : 0);
+                y = row.box.y + navPitch + (row.page == 2 ? folderTall() : 0);
             }
         rect({left + 4, y - 3, wide - 8, 3}, ascii() ? fg : ice, 1);
     }
@@ -215,7 +228,7 @@ bool navInput(SDL_Event &e) {
         for (auto &row : navRows) {
             if (!workspaceRow(row)) continue;
             const float part = (my - row.box.y) / float(navPitch);
-            const int tail = row.page == 2 ? int(std::lround(36 * treeShown)) : 0;
+            const int tail = row.page == 2 ? folderTall() : 0;
             if (row.page == 2 && part > .25f && my < row.box.y + (tail ? navPitch + tail : navPitch * 3 / 4)) {
                 navDrop = -1;
                 return true;

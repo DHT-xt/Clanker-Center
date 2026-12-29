@@ -54,28 +54,33 @@ void menuItem(Box b, int action, const string &label, const char *art, bool dang
     icon(art, b.x + 11, b.y + 8, 16, c);
     text(label, b.x + 38, b.y + 16, 14, c);
 }
+bool inSection(const Conversations::Session &row, const string &id) const { const auto *p = projectBy(id); return p ? p->holds(row.section) : row.section == id; }
 void ask(const string &act, const string &id, const string &title) {
     closeOverlays();
     confirm = {true, act == "archive-chat", id, title, 0, SDL_GetTicks(), act};
-    confirm.count = std::count_if(chat.rows.begin(), chat.rows.end(), [&](auto &row) { return row.section == id && listed(row) && !row.active && !row.key.ends_with(":main"); });
+    confirm.count = std::count_if(chat.rows.begin(), chat.rows.end(), [&](auto &row) { return inSection(row, id) && listed(row) && !row.active && !row.key.ends_with(":main"); });
 }
 void confirmation() {
     shield();
     rect({0, 0, s.w, s.h}, 0x010614, 0, 150);
     Box b = panel((s.w - 480) / 2, (s.h - 210) / 2, 480, 210);
     const bool store = !confirm.act.empty();
-    heading(store ? confirm.chat ? "Archive this session?" : "Archive all?" : confirm.chat ? "Delete chat?" : "Delete group?", b.x + 26, b.y + 36, 20);
+    const bool gone = confirm.act == "project" || confirm.act == "course";
+    heading(gone ? confirm.act == "project" ? "Delete project?" : "Delete this study?" : store ? confirm.chat ? "Archive this session?" : "Archive all?" : confirm.chat ? "Delete chat?" : "Delete group?", b.x + 26, b.y + 36, 20);
     text(fit(confirm.title, b.w - 52, 15, true), b.x + 26, b.y + 76, 15, fg, true);
     string line = confirm.chat ? "It is removed from OpenClaw. You cannot undo this."
                   : confirm.count ? to_string(confirm.count) + (confirm.count == 1 ? " chat stays and moves" : " chats stay and move") + " to Other."
                                   : "The group is empty.";
+    if (!confirm.chat && confirm.count && owned(confirm.id)) line = many(confirm.count, "chat") + (confirm.count == 1 ? " stays" : " stay") + " in the project.";
     if (store) line = confirm.chat ? "It is still working. You can restore it from Archived." : to_string(confirm.count) + (confirm.count == 1 ? " session goes" : " sessions go") + " to Archived. Working ones stay.";
+    if (confirm.act == "project") line = "Its groups and chats go back to Conversations. Files stay where they are.";
+    if (confirm.act == "course") line = "The plan, lessons and results go to the wastebasket. The chat stays.";
     text(line, b.x + 26, b.y + 104, 13, dim);
     chatButton({b.x + b.w - 246, b.y + 150, 104, 38}, ChatCancel, "Cancel");
     Box yes{b.x + b.w - 130, b.y + 150, 104, 38};
     bool hot = hit(yes, ChatConfirm);
     rect(yes, hot ? 0xe5566c : 0xc23f55, ascii() ? 14 : jupiter() ? 19 : 7);
-    text(store ? "Archive" : "Delete", yes.x + 52, yes.y + 19, 13, fg, true, 2);
+    text(store && !gone ? "Archive" : "Delete", yes.x + 52, yes.y + 19, 13, fg, true, 2);
 }
 void largeModel() {
     auto m = findMedia(modelFull);

@@ -39,6 +39,48 @@ void unreadBall(float cx, float cy, float radius, int count = 0) { // A count is
         text(label, cx, int(std::lround(cy)), size, 0xffffff, true, 2);
     }
 }
+// The same red as the unread ball, for what stops something.
+void redButton(Box b, int action, const string &label, bool can = true) {
+    const bool over = can && hit(b, action), down = over && pressed == action;
+    const float lit = warmth(b, over), k = ascii() ? 15.f : jupiter() ? b.h * .5f : 7.f, cut = std::min(k, b.h * .5f);
+    std::vector<SDL_FPoint> in, out;
+    for (auto [rim, list] : {std::pair{-.5f / scale, &in}, {.5f / scale, &out}}) {
+        const float l = b.x - rim, t = b.y - rim, rr = b.x + b.w + rim, bb = b.y + b.h + rim;
+        if (s.theme == State::Pso) *list = {{l + cut, t}, {rr - cut, t}, {rr, t + cut}, {rr, bb - cut}, {rr - cut, bb}, {l + cut, bb}, {l, bb - cut}, {l, t + cut}};
+        else
+            for (int i = 0; i < 40; ++i) {
+                const int q = i / 10;
+                const float a = (q - 1 + i % 10 / 9.f) * 1.5707963f, cx = q < 2 ? rr - cut : l + cut, cy = q == 1 || q == 2 ? bb - cut : t + cut;
+                list->push_back({cx + std::cos(a) * cut, cy + std::sin(a) * cut});
+            }
+    }
+    const float top = ascii() ? .56f : .78f, low = ascii() ? .12f : .34f;
+    auto tone = [&](SDL_FPoint p, float alpha) {
+        const float at = std::clamp((p.y - b.y) / b.h * .75f + (p.x - b.x) / b.w * .25f, 0.f, 1.f);
+        auto c = red(std::clamp((top + (low - top) * at) + .16f * lit - (down ? .14f : 0), 0.f, 1.f));
+        c.a = alpha * (can ? 1 : .4f);
+        return c;
+    };
+    std::vector<SDL_Vertex> v{{{b.x + b.w * .5f, b.y + b.h * .5f}, tone({b.x + b.w * .5f, b.y + b.h * .5f}, 1), {}}};
+    std::vector<int> ix;
+    const int n = in.size();
+    for (int i = 0; i < n; ++i) v.push_back({in[i], tone(in[i], 1), {}}), v.push_back({out[i], tone(out[i], 0), {}});
+    for (int i = 0; i < n; ++i) {
+        const int a = 1 + 2 * i, d = 1 + 2 * ((i + 1) % n);
+        for (int j : {0, a, d, a, d, d + 1, a, d + 1, a + 1}) ix.push_back(j);
+    }
+    SDL_RenderGeometry(r, nullptr, v.data(), int(v.size()), ix.data(), int(ix.size()));
+    if (ascii()) { // The ring of the ball, along the rim
+        const auto &g = sheet(8);
+        for (int i = 0, m = int((b.w - 14) * scale / g.w); i < m; ++i)
+            for (int side : {0, 1}) {
+                put(g, side ? '.' : i % 3 ? ':' : '+', (b.x + 7) * scale + float(i) * g.w, (side ? b.y + b.h - 4 : b.y + 4) * scale - g.h * .5f, 1);
+                for (size_t c = cells.size() - 4; c < cells.size(); ++c) cells[c].color = {1, .34f, .38f, side ? .35f : .6f + .3f * lit};
+            }
+        flush(g);
+    }
+    text(label, b.x + b.w / 2, b.y + b.h / 2, 13, 0xffffff, true, 2);
+}
 // A filled circle with a soft outline, brighter towards the top left.
 void ruby(float cx, float cy, float radius, int n, float turn, SDL_FColor light, SDL_FColor dark, float solid = 1) {
     std::vector<SDL_Vertex> v;

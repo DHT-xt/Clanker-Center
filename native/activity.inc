@@ -83,6 +83,7 @@ bool busyView() const { // Something besides the mark is moving.
         return true;
     if (s.live && s.page == ProfilePage && !s.modal && mine.groups.is_null()) return true;
     if (s.live && s.page == UsagePage && !s.modal && (use.loading || !use.data.is_object() || (!use.open.empty() && use.detail.is_null()))) return true;
+    if (s.live && s.page == CoursePage && !s.modal && courseBusy()) return true;
     if (!s.live || s.modal || (s.page > 1 && !chatOn()))
         return false;
     if (chatsPage() && pageShown() && SDL_GetTicks() - pageMoved < 700)

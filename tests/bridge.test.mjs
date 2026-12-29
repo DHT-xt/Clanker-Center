@@ -419,6 +419,18 @@ await command({op: 'new', category: 'Alpha'});
 assert.equal(calls.findLast(([m]) => m === 'sessions.create')[1].category, 'Alpha');
 assert.equal(events.at(-1).type, 'created');
 assert.ok(events.at(-1).key.startsWith('agent:main:dashboard:'));
+// Projects: a file on this computer is attached where it is, an attachment gets a copy, and a lost one is reported.
+await writeFile(join(dir, 'wave.html'), '<h1>Wave</h1>');
+await command({op: 'pins', paths: [join(dir, 'wave.html'), join(dir, 'gone.html'), 'relative.html']});
+assert.deepEqual(events.at(-1), {type: 'pins', items: [{path: join(dir, 'wave.html'), lost: false, view: 'html'}, {path: join(dir, 'gone.html'), lost: true, view: 'none'}]});
+await command({op: 'attach', id: 'local:' + join(dir, 'wave.html'), to: 'project:1', folder: join(dir, 'kept')});
+assert.deepEqual(events.at(-1), {type: 'attached', id: 'local:' + join(dir, 'wave.html'), to: 'project:1', path: join(dir, 'wave.html'), name: 'wave.html', view: 'html'});
+for (const name of ['notes.txt', 'notes (1).txt']) {
+  await command({op: 'attach', id: 'art-url', to: 'project:1', folder: join(dir, 'kept')});
+  assert.deepEqual([events.at(-1).type, events.at(-1).path, events.at(-1).name], ['attached', join(dir, 'kept', name), 'notes.txt']);
+}
+await command({op: 'attach', id: 'local:/etc/passwd', to: 'project:1', folder: join(dir, 'kept')}); // Never shown in a chat
+assert.equal(events.at(-1).type, 'attach-failed');
 callbacks.onClose();
 assert.equal(events.at(-1).type, 'offline');
 await command({op: 'send', key, id: 'sid1', text: 'No retry'});

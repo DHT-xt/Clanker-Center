@@ -178,6 +178,10 @@ void drawModel(const Conversations::Media &m, Box b, Box clip) {
         tool({x -= 38, y, 32, 32}, "turn", "rotate", v.turning);
         tool({x -= 38, y, 32, 32}, "wire", "cube", v.wire);
         tool({x -= 38, y, 32, 32}, "home", "home", false);
+        if (inProject() && !full && !m.id.starts_with("file:")) {
+            hitAttach.push_back(m.id);
+            if (flatTool({x -= 38, y, 32, 32}, "pin", PinFile + int(hitAttach.size()) - 1, clip, attached(m.id))) toolHint = "pin";
+        }
         if (v.model->duration > 0)
             tool({x -= 38, y, 32, 32}, "play", v.playing ? "stop" : "play", v.playing);
         string stats = thousands(v.model->indices.size() / 3) + " triangles   ·   " +
@@ -185,7 +189,7 @@ void drawModel(const Conversations::Media &m, Box b, Box clip) {
                        (v.model->materials.size() == 2 ? " material" : " materials");
         within({b.x - 1, b.y + b.h - 30, b.w + 2, 32}, [&] { frameFill(b, 0x070912, 190); });
         frameLine(b, ice, activeModel == m.id && !full ? 150 : 60);
-        const std::map<string, string> hints{{"full", full ? "Close" : "Open large"}, {"turn", "Turn by itself"}, {"wire", "Show the wireframe"}, {"home", "Back to the first view"}, {"play", "Play the animation"}};
+        const std::map<string, string> hints{{"full", full ? "Close" : "Open large"}, {"turn", "Turn by itself"}, {"wire", "Show the wireframe"}, {"home", "Back to the first view"}, {"play", "Play the animation"}, {"pin", "Attach to this project"}};
         text(fit(m.name, b.w - 250, 13, true), b.x + 12, b.y + b.h - 15, 13, fg, true);
         text(!toolHint.empty() ? hints.at(toolHint) : full ? "Drag to orbit   ·   Wheel to zoom   ·   Right-drag to pan" : activeModel == m.id ? "Click to open large   ·   Drag to orbit" : stats,
              b.x + b.w - 14, b.y + b.h - 15, 11, toolHint.empty() ? dim : fg, 0, 1);

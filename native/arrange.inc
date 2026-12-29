@@ -27,8 +27,7 @@ std::vector<int> rowsOf(const string &section) const {
     return out;
 }
 bool sectionShown(const string &id) const { // Empty groups only take room where they can be filled.
-    if (inProject()) return isProject(id);
-    if (isProject(id)) return false;
+    if (owned(id)) return false; // It lives in a project.
     if (!rowsOf(id).empty()) return true;
     if (chat.view != "active") return false;
     if (carry.on && !carry.group) return id.starts_with("category:") || id == "ungrouped";
@@ -37,6 +36,7 @@ bool sectionShown(const string &id) const { // Empty groups only take room where
 void aim(Box b) { // Where letting go would put it
     carry.valid = carry.into = false;
     if (mx < b.x - 40 || mx > b.x + b.w + 60 || slots.empty()) return;
+    if (carry.group && inProject()) return aimTree(b);
     if (carry.group) {
         carry.before.clear();
         carry.line = slots.back().box.y + slots.back().box.h + 2;
@@ -67,6 +67,7 @@ void aim(Box b) { // Where letting go would put it
 }
 void dropCarry() {
     if (!carry.valid) return;
+    if (carry.group && inProject()) return dropTree();
     if (carry.group) {
         auto &list = chat.sections;
         const auto from = std::find_if(list.begin(), list.end(), [&](auto &v) { return v.id == carry.id; });
@@ -108,7 +109,7 @@ bool arrangeInput(SDL_Event &e) {
         carry = {};
         const int x = e.button.x, y = e.button.y, a = actionAt(x, y);
         if (!rosterBox.has(x, y)) return false;
-        const bool row = a >= ChatRow && a < ChatLink, head = a >= ChatSection && a < ChatRow;
+        const bool row = a >= ChatRow && a < ChatLink, head = (a >= ChatSection && a < ChatRow) || (a >= ProjectRow && a < PinRow);
         if (!row && !head) return false;
         carry.id = target(a);
         carry.group = head;
@@ -167,12 +168,13 @@ void carryGhost() {
     string label;
     if (carry.group) {
         for (auto &v : chat.sections) if (v.id == carry.id) label = v.title;
+        if (const auto *p = projectBy(carry.id)) label = p->title;
     } else if (auto *row = chat.find(carry.id)) label = row->title;
     label = fit(label, 210, 14, true);
     const Box b{mx + 12, my - 18, measure(label, 14, true) + 52, 36};
     rect(b, base, 15);
     surface(b, 15, Glass::Selected, true);
-    icon(carry.group ? inProject() ? "project" : "folder" : "chat", b.x + 12, b.y + 10, 16, carry.valid ? ice : dim);
+    icon(carry.group ? projectBy(carry.id) ? "project" : "folder" : "chat", b.x + 12, b.y + 10, 16, carry.valid ? ice : dim);
     text(label, b.x + 37, b.y + 18, 14, carry.valid ? fg : dim, true);
     hand = true;
 }

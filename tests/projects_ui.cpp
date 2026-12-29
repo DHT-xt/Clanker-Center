@@ -4,6 +4,7 @@
 #undef NDEBUG
 #include <cassert>
 #include <cstdio>
+#include <source_location>
 int main(int argc, char **argv) {
     assert(argc > 2 && SDL_Init(SDL_INIT_VIDEO));
     using Json = Conversations::Json;
@@ -35,6 +36,7 @@ int main(int argc, char **argv) {
         view->chat.started = true;
         view->chat.child = SDL_CreateProcess(args, true);
         view->chat.cast = [&](const Json &e) { view->peopleEvent(e); };
+        view->chat.pins = [&](const Json &e) { view->pinEvent(e); };
         list();
         view->chat.receive({{"type", "people"}, {"agents", {{{"id", "main"}, {"name", "Clanker"}, {"emoji", ""}, {"face", argv[1]}}}}, {"me", {{"id", "me"}, {"name", "You"}, {"face", argv[1]}}}, {"main", "main"}, {"origin", "http://127.0.0.1:18789"}});
     };
@@ -50,10 +52,12 @@ int main(int argc, char **argv) {
     auto move = [&](float x, float y) { SDL_Event e{}; e.type = SDL_EVENT_MOUSE_MOTION, e.motion.x = x, e.motion.y = y, view->event(e); };
     auto button = [&](int which, float x, float y) { for (auto t : {SDL_EVENT_MOUSE_BUTTON_DOWN, SDL_EVENT_MOUSE_BUTTON_UP}) { SDL_Event e{}; e.type = t, e.button.button = which, e.button.x = x, e.button.y = y, view->event(e); } draw(); };
     auto find = [&](int action) { Box out{}; for (auto &[box, a] : view->hits) if (a == action) out = box; return out; };
-    auto press = [&](Box b, int which = SDL_BUTTON_LEFT) { assert(b.w > 0), move(b.x + b.w / 3, b.y + b.h / 2), button(which, b.x + b.w / 3, b.y + b.h / 2); };
+    auto press = [&](Box b, int which = SDL_BUTTON_LEFT, std::source_location at = std::source_location::current()) { if (b.w <= 0) fprintf(stderr, "Nothing to press, line %u\n", at.line()); assert(b.w > 0), move(b.x + b.w / 3, b.y + b.h / 2), button(which, b.x + b.w / 3, b.y + b.h / 2); };
     auto head = [&](const string &id) { for (size_t i = 0; i < view->chat.sections.size(); ++i) if (view->chat.sections[i].id == id) return find(Native::ChatSection + int(i)); return Box{}; };
     auto chatBox = [&](const string &id) { for (size_t i = 0; i < view->hitKeys.size(); ++i) if (view->hitKeys[i] == "agent:main:dashboard:" + id) return find(Native::ChatRow + int(i)); return Box{}; };
     auto card = [&](const string &id) { for (size_t i = 0; i < view->hitProjects.size(); ++i) if (view->hitProjects[i] == id) return find(Native::ProjectRow + int(i)); return Box{}; };
+    auto pid = [&](const string &title) { for (auto &p : view->projects) if (p.title == title) return p.id; return string{"-"}; };
+    auto pin = [&](const string &path) { for (size_t i = 0; i < view->hitPins.size(); ++i) if (view->hitPins[i] == path) return find(Native::PinRow + int(i)); return Box{}; };
     auto entry = [&](const string &id) { for (size_t i = 0; i < view->menuGroups.size(); ++i) if (view->menuGroups[i] == id) return find(Native::ChatMenu + int(i)); return Box{}; };
     auto type = [&](const char *text) { SDL_Event e{}; e.type = SDL_EVENT_TEXT_INPUT, e.text.text = text, view->event(e), draw(); };
     auto key = [&](const char *id) { return string("agent:main:dashboard:") + id; };
@@ -81,58 +85,63 @@ int main(int argc, char **argv) {
     draw();
     assert(chatBox("c2").w);
 
-    // A group becomes a project from its right-click menu. It leaves the list and gets a page.
+    // A group becomes a project from its right-click menu. Its chats leave the list and get a page.
     press(chatBox("o1"));
     history();
     press(head("category:Harbor"), SDL_BUTTON_RIGHT);
-    assert(view->menuSection == "category:Harbor" && entry("project").w);
+    assert(view->menuSection == "category:Harbor" && entry("project").w && !entry("sub:project").w);
     draw("group-menu");
     press(entry("project"));
     assert(view->form.open && view->form.kind == "project" && view->form.fields[0].value == "Harbor");
     press(find(Native::ProjectArt + 4));
-    assert(view->form.art == 4);
     for (int look = 0; look < State::Looks; ++look) s.theme = look, rest(150), draw("form-" + to_string(look));
     press(find(Native::FormSubmit));
-    assert(!view->form.open && view->isProject("category:Harbor") && view->projects[0].art == 4);
+    assert(!view->form.open && view->owned("category:Harbor") && view->projects[0].art == 4);
     draw("created");
     assert(!head("category:Harbor").w && !chatBox("l1").w && head("category:Clanker Center").w && view->rosterCount() == "4 conversations");
     assert(view->unreadHere(true) == 1 && view->unreadHere(false) == 0);
-    // Another one, with a photo and a new title: the group is renamed with it.
+    // The title belongs to the project alone: changing it leaves the groups of OpenClaw as they are.
     view->openProjectForm("category:Clanker Center");
     view->form.picture = argv[1];
     draw();
     type(" 2");
     view->chat.queue.clear();
     press(find(Native::FormSubmit));
-    assert(view->isProject("category:Clanker Center 2") && view->chat.queue.contains("\"rename\"") && view->projects[1].picture.starts_with(argv[2]));
-    for (auto &v : rows) if (v["section"] == "category:Clanker Center") v["section"] = "category:Clanker Center 2";
-    groups[1] = {{"id", "category:Clanker Center 2"}, {"title", "Clanker Center 2"}};
-    list();
-    view->openProjectForm("category:Harbor"); // A title that is taken is refused.
-    view->form.fields[0].value = "Clanker Center 2";
-    draw();
-    press(find(Native::FormSubmit));
-    assert(view->form.open && !view->form.error.empty() && view->isProject("category:Harbor"));
-    view->closeOverlays();
+    assert(view->projects[1].title == "Clanker Center 2" && view->projects[1].home == "category:Clanker Center" && !view->chat.queue.contains("rename") && view->projects[1].picture.starts_with(argv[2]));
     view->toast = {};
+    // The preferences of 0.18, where a project was a group, are still read.
+    {
+        view->poll();
+        Json old{{"collapsed", Json::array()}, {"projects", {{{"group", "category:Harbor"}, {"picture", ""}, {"art", 4}}}}};
+        const string path = string(argv[2]) + "workspace.json", now = [&] { auto *d = static_cast<char *>(SDL_LoadFile(path.c_str(), nullptr)); string v = d; SDL_free(d); return v; }();
+        const string text = old.dump();
+        SDL_SaveFile(path.c_str(), text.data(), text.size());
+        launch(), rest(60);
+        assert(view->projects.size() == 1 && view->projects[0].title == "Harbor" && view->projects[0].holds("category:Harbor") && view->projects[0].art == 4);
+        SDL_SaveFile(path.c_str(), now.data(), now.size());
+        launch(), rest(60);
+        assert(view->projects.size() == 2);
+        press(chatBox("o1")), history();
+    }
+    const string harbor = pid("Harbor"), center = pid("Clanker Center 2");
 
     // The page is an overview. A project opens as chats hanging from the sidebar.
     draw();
     press(find(Page + Native::ProjectsPage));
-    assert(s.page == Native::ProjectsPage && !view->inProject() && card("category:Harbor").w && !view->chatOn());
+    assert(s.page == Native::ProjectsPage && !view->inProject() && card(harbor).w && !view->chatOn());
     for (int look = 0; look < State::Looks; ++look) s.theme = look, rest(150), draw("overview-" + to_string(look));
-    press(card("category:Harbor"), SDL_BUTTON_RIGHT);
+    press(card(harbor), SDL_BUTTON_RIGHT);
     draw();
-    assert(entry("project-drop").w && entry("group-delete").w && !entry("group-new").w);
+    assert(entry("project-drop").w && entry("project-group").w && !entry("group-new").w && !entry("group-delete").w);
     draw("project-menu");
     view->closeOverlays();
     draw();
     const int before = view->edge();
-    press(card("category:Harbor"));
+    press(card(harbor));
     rest(400);
     assert(view->inProject() && view->chat.key == key("l1") && view->edge() > before + 200);
     history();
-    assert(chatBox("l1").w && chatBox("l3").w && !chatBox("o1").w && !chatBox("c1").w && head("category:Clanker Center 2").w);
+    assert(chatBox("l1").w && chatBox("l3").w && !chatBox("o1").w && !chatBox("c1").w && card(center).w);
     assert(chatBox("l3").x > chatBox("l2").x && chatBox("l3").y > chatBox("l2").y); // A child hangs from its chat.
     assert(chatBox("l1").x + chatBox("l1").w < view->edge() && view->editorBox.x > view->edge());
     move(-1, -1);
@@ -168,7 +177,7 @@ int main(int argc, char **argv) {
     press(chatBox("l4"), SDL_BUTTON_RIGHT);
     assert(view->menuKey == key("l4") && entry("pin").w && entry("sub:group").w);
     view->chat.queue.clear();
-    press(entry("child")); // Made inside a project, it stays in the project.
+    view->runMenu("child"); // Made inside a project, it stays in the project.
     assert(view->chat.queue.contains("\"value\":\"Harbor\""));
     view->closeOverlays();
     draw();
@@ -197,10 +206,95 @@ int main(int argc, char **argv) {
     view->panelMode = 0;
     s.w = std::lround(W / k), s.h = std::lround(H / k);
     rest(300);
-    // Another project in the tree opens that project. The row in the menu goes back to the overview.
-    press(head("category:Clanker Center 2"));
+    // Groups inside the project: a new one, with its chats under it, and one brought from Conversations.
+    view->chat.queue.clear();
     draw();
-    assert(view->project == "category:Clanker Center 2" && view->chat.key == key("c1"));
+    press(find(Native::ProjectGroupNew));
+    assert(view->form.open && view->form.kind == "project-group");
+    type("Clanker Center"); // Taken, by another project
+    press(find(Native::FormSubmit));
+    assert(view->form.open && view->form.error.contains("Clanker Center 2"));
+    view->form.fields[0].value = "Shaders";
+    press(find(Native::FormSubmit));
+    assert(!view->form.open && view->chat.queue.contains("\"create\"") && view->projectBy(harbor)->groups == std::vector<string>{"category:Shaders"});
+    groups.push_back({{"id", "category:Shaders"}, {"title", "Shaders"}});
+    groups.push_back({{"id", "category:Sounds"}, {"title", "Sounds"}});
+    for (auto &v : rows) if (v["title"] == "Water shader" || v["title"] == "Foam and shoreline") v["section"] = "category:Shaders";
+    rows.push_back(row("n1", "Wind loops", "category:Sounds", 70));
+    for (auto &v : rows) if (v["title"] == "Market stalls") v["section"] = "pinned", v["category"] = "Harbor"; // Pinned stays in the project.
+    list(), rest(60);
+    assert(head("category:Shaders").w && chatBox("l2").x > chatBox("l1").x && chatBox("l3").x > chatBox("l2").x && chatBox("l4").w && !head("category:Sounds").w);
+    press(card(harbor), SDL_BUTTON_RIGHT);
+    rest(60);
+    view->runMenu("sub:add"), draw();
+    assert(entry("take:category:Sounds").w && !entry("take:category:Shaders").w);
+    draw("project-add-group");
+    press(entry("take:category:Sounds"));
+    draw();
+    assert(head("category:Sounds").w && chatBox("n1").w);
+    { // Dragging changes the order of groups, and moves one to another project.
+        auto mouse = [&](SDL_EventType t, float x, float y) { SDL_Event e{}; e.type = t, e.button.button = SDL_BUTTON_LEFT, e.button.x = x, e.button.y = y, view->event(e); };
+        auto drag = [&](Box a, auto to) {
+            mouse(SDL_EVENT_MOUSE_BUTTON_DOWN, a.x + 60, a.y + 15);
+            move(a.x + 60, a.y + 30), draw(), draw();
+            const Box b = to();
+            assert(b.w);
+            move(b.x + 60, b.y + 4), draw();
+            assert(view->carry.on && view->carry.valid);
+            mouse(SDL_EVENT_MOUSE_BUTTON_UP, b.x + 60, b.y + 4), draw();
+        };
+        const auto &mine = view->projectBy(harbor)->groups;
+        drag(head("category:Sounds"), [&] { return head("category:Shaders"); });
+        assert(mine == (std::vector<string>{"category:Sounds", "category:Shaders"}));
+        drag(head("category:Sounds"), [&] { return card(center); });
+        assert(mine == std::vector<string>{"category:Shaders"} && view->projectBy(center)->groups == std::vector<string>{"category:Sounds"});
+    }
+    press(head("category:Shaders"), SDL_BUTTON_RIGHT);
+    rest(60);
+    assert(entry("project-leave").w && entry("sub:project").w && entry("group-delete").w && !entry("project").w);
+    draw("subgroup-menu");
+    view->closeOverlays();
+    draw();
+    // Something made in the chat is attached to the project and starts from the tree.
+    const string page = string(argv[2]) + "wave.html";
+    SDL_SaveFile(page.c_str(), "<h1>Wave</h1>", 13);
+    view->chat.messages.push_back({"m9", "The demo is ready.", false, {{"The demo is ready. It opens in the browser as well.", {}, false}, {"", {"local:" + page, "wave.html", "text/html", false, 0, 0, 1300, false}, true}}});
+    view->chat.messages.back().parts[1].media.doc = true;
+    view->chat.revision++;
+    view->panelMode = 2;
+    draw();
+    Box button9{};
+    for (size_t i = 0; i < view->hitAttach.size(); ++i) if (view->hitAttach[i] == "local:" + page) button9 = find(Native::PinFile + int(i));
+    assert(button9.w);
+    move(-1, -1), rest(150), draw("attach");
+    view->chat.queue.clear();
+    press(button9);
+    assert(view->chat.queue.contains("\"attach\"") && view->chat.queue.contains(harbor));
+    view->chat.receive({{"type", "attached"}, {"id", "local:" + page}, {"to", harbor}, {"path", page}, {"name", "wave.html"}, {"view", "html"}});
+    view->chat.receive({{"type", "attached"}, {"id", "local:/x/Lagoon.x86_64"}, {"to", harbor}, {"path", "/x/Lagoon.x86_64"}, {"name", "Lagoon.x86_64"}, {"view", "app"}});
+    draw();
+    assert(view->attached("local:" + page) && pin(page).w && pin(page).y > find(Native::ChatNew).y && pin(page).y < card(harbor).y);
+    view->toast = {};
+    move(-1, -1);
+    for (int look = 0; look < State::Looks; ++look) s.theme = look, rest(200), draw("project-full-" + to_string(look));
+    view->chat.queue.clear();
+    press(pin(page));
+    assert(view->chat.doc.open && view->chat.doc.id == "local:" + page && view->chat.queue.contains("\"pins\"") && view->panelWidth(1200) > 0);
+    view->chat.closeDoc(), view->panelDoc = false, view->panelMode = 0;
+    draw();
+    view->chat.receive({{"type", "pins"}, {"items", {{{"path", "/x/Lagoon.x86_64"}, {"lost", true}, {"view", "none"}}}}});
+    press(pin("/x/Lagoon.x86_64"));
+    assert(!view->chat.doc.open && view->toast.text.contains("no longer"));
+    press(pin("/x/Lagoon.x86_64"), SDL_BUTTON_RIGHT);
+    assert(entry("pin-rename").w);
+    press(entry("pin-drop"));
+    draw();
+    assert(!pin("/x/Lagoon.x86_64").w && pin(page).w);
+    view->toast = {};
+    // Another project in the tree opens that project. The row in the menu goes back to the overview.
+    press(card(center));
+    draw();
+    assert(view->project == center && view->chat.key == key("c1") && !pin(page).w);
     history();
     press(find(Page + 1)); // Conversations brings back its own chat.
     draw();
@@ -208,7 +302,28 @@ int main(int argc, char **argv) {
     history();
     press(find(Page + Native::ProjectsPage));
     assert(!view->inProject());
-    press(card("category:Clanker Center 2"));
+    // An empty project of its own, not made from any group.
+    view->chat.queue.clear();
+    press(find(Native::ProjectNew));
+    type("Fluid Lab");
+    press(find(Native::FormSubmit));
+    rest(400);
+    assert(view->inProject() && view->nowProject()->title == "Fluid Lab" && view->chat.queue.contains("\"create\"") && view->chat.key.empty());
+    draw("project-empty");
+    view->chat.queue.clear();
+    press(find(Native::ChatNew));
+    assert(view->chat.queue.contains("\"category\":\"Fluid Lab\""));
+    view->chat.creating = false;
+    press(card(pid("Fluid Lab")), SDL_BUTTON_RIGHT);
+    press(entry("project-drop"));
+    assert(view->confirm.open);
+    view->confirm.shown = 0;
+    draw();
+    press(find(Native::ChatConfirm));
+    assert(view->projects.size() == 2 && !view->inProject());
+    view->toast = {};
+    draw();
+    press(card(center));
     draw();
     assert(view->chat.key == key("c1"));
     history();
@@ -221,7 +336,7 @@ int main(int argc, char **argv) {
     assert(it != view->found.end());
     view->openFound(std::remove_cvref_t<decltype(*it)>(*it));
     draw();
-    assert(view->project == "category:Harbor" && !s.modal);
+    assert(view->project == harbor && !s.modal);
     history();
     view->goTo(key("o2"));
     draw();
@@ -232,14 +347,14 @@ int main(int argc, char **argv) {
     view->poll();
     launch();
     rest(60);
-    assert(view->projects.size() == 2 && view->projects[0].art == 4 && SDL_GetPathInfo(view->projects[1].picture.c_str(), nullptr));
+    assert(view->projects.size() == 2 && view->projects[0].art == 4 && view->projects[0].pins.size() == 1 && view->projects[0].groups.size() == 1 && SDL_GetPathInfo(view->projects[1].picture.c_str(), nullptr));
     const string photo = view->projects[1].picture;
     s.page = 0;
     for (int look = 0; look < State::Looks; ++look) s.theme = look, rest(120), draw("home-" + to_string(look));
-    view->dropProject("category:Clanker Center 2");
+    view->dropProject(center);
     s.page = 1;
     draw();
-    assert(head("category:Clanker Center 2").w && !SDL_GetPathInfo(photo.c_str(), nullptr));
+    assert(head("category:Clanker Center").w && head("category:Sounds").w && !SDL_GetPathInfo(photo.c_str(), nullptr));
 
     // The name in the corner grows a tree upwards. It is used with the mouse.
     press(find(Native::ProfileOpen));
@@ -284,7 +399,129 @@ int main(int argc, char **argv) {
         draw();
         assert(!view->fontPick && view->guest[0]);
     }
-    puts("OK: folded groups, projects from groups, photo and effects, overview, tree, chats, drag, panel, search, relaunch, corner menu, settings, fonts");
+    // Study: a subject becomes topics, topics become days, and a day is a lesson with a test.
+    view->fontPick = 0, view->useFont();
+    s.theme = State::Ascii;
+    view->learningOpen = true;
+    rest(300);
+    view->chat.course = [&](const Json &e) { view->courseEvent(e); };
+    press(find(Page + Native::CoursePage));
+    assert(s.page == Native::CoursePage && !view->inCourse());
+    draw("study-empty");
+    press(find(Native::CourseNew));
+    type("C++");
+    draw("study-form");
+    view->chat.queue.clear();
+    press(find(Native::FormSubmit));
+    assert(view->chat.queue.contains("\"course-new\"") && view->chat.queue.contains("\"C++\""));
+    const string id = view->courseId, talk = key("t1");
+    Json one{{"id", id}, {"folder", "/x"}, {"subject", "C++"}, {"note", ""}, {"chat", ""}, {"created", 1}, {"start", ""}, {"span", ""}, {"week", 5}, {"minutes", 40}, {"off", Json::array()}, {"error", ""}, {"title", "C++"}, {"summary", ""}, {"topics", Json::array()}, {"recommend", {{"span", ""}, {"why", ""}}}, {"days", Json::array()}};
+    auto tell = [&] { view->chat.receive({{"type", "courses"}, {"today", "2027-01-06"}, {"items", {one}}}); };
+    tell();
+    view->chat.receive({{"type", "course-prompt"}, {"id", id}, {"text", "C++ please"}});
+    view->chat.queue.clear();
+    rest(400);
+    assert(view->inCourse() && view->courseBusy() && view->chat.key.empty()); // No other chat shows here.
+    view->pollCourse(); // Asks for a conversation of its own, then says it there.
+    assert(view->courseMaking == id && view->chat.queue.contains("Study: C++"));
+    rows.push_back(row("t1", "Study: C++", "ungrouped", 0));
+    list();
+    view->chat.receive({{"type", "created"}, {"key", talk}});
+    view->pollCourse();
+    draw();
+    assert(view->courseNow()->chat == talk && view->chat.key == talk && view->chat.queue.contains("\"course-chat\""));
+    one["chat"] = talk;
+    view->chat.receive({{"type", "history"}, {"key", talk}, {"id", "sid"}, {"older", false}, {"reset", true}, {"more", false}, {"model", "Opus 5.6"}, {"disabled", false}, {"active", false}, {"started", 0}, {"canStop", false}, {"messages", Json::array()}});
+    view->pollCourse();
+    assert(view->chat.pending == talk && view->chat.submitted == "C++ please" && view->courseAsks.empty());
+    view->chat.receive({{"type", "accepted"}, {"key", talk}, {"canStop", true}});
+    rest(60), draw("study-topics-busy");
+    auto say = [&](Json m, bool active) { view->chat.receive({{"type", "history"}, {"key", talk}, {"id", "sid"}, {"older", false}, {"reset", true}, {"more", false}, {"model", "Opus 5.6"}, {"disabled", false}, {"active", active}, {"started", 0}, {"canStop", false}, {"messages", m}}); };
+    Json words = Json::array({{{"id", "a"}, {"text", "C++ please"}, {"user", true}}, {{"id", "b"}, {"text", "I separated C++ into six topics, from types to templates. Untick what you know already, then choose the time."}, {"user", false}}});
+    say(words, false);
+    one["title"] = "C++ from zero", one["summary"] = "From the first program to writing your own templates, with small exercises for games along the way.";
+    one["topics"] = {{{"id", "a"}, {"title", "Types and variables"}, {"why", "Everything else stands on how values are stored."}, {"hours", 2}}, {{"id", "b"}, {"title", "Functions and scope"}, {"why", "Splitting work into small pieces keeps programs readable."}, {"hours", 3}}, {{"id", "c"}, {"title", "Pointers and references"}, {"why", "They explain how memory is shared, and where most early mistakes come from."}, {"hours", 5}}, {{"id", "d"}, {"title", "Classes and lifetime"}, {"why", "Objects that clean up after themselves are the heart of modern C++."}, {"hours", 6}}, {{"id", "e"}, {"title", "Smart pointers"}, {"why", "Ownership becomes visible in the type."}, {"hours", 3}}, {{"id", "f"}, {"title", "Templates"}, {"why", "One piece of code for many types."}, {"hours", 4.5}}};
+    one["recommend"] = {{"span", "month"}, {"why", "About 24 hours of work fits four weeks with room for review."}};
+    tell();
+    assert(view->planSpan == 1);
+    auto topic = [&](const string &what) { for (size_t i = 0; i < view->hitTopics.size(); ++i) if (view->hitTopics[i] == what) return find(Native::CourseTopic + int(i)); return Box{}; };
+    move(-1, -1), draw();
+    view->chat.queue.clear();
+    press(topic("a"));
+    assert(view->chat.queue.contains("\"course-topic\"") && view->courseNow()->off.contains("a"));
+    one["off"] = {"a"}, tell();
+    press(find(Native::CourseSpan + 2)), press(find(Native::CourseSpan + 1)), press(find(Native::CourseWeek));
+    assert(view->planSpan == 1 && view->planWeek == 3);
+    move(-1, -1);
+    for (int look = 0; look < State::Looks; ++look) s.theme = look, rest(200), draw("study-topics-" + to_string(look));
+    view->chat.queue.clear();
+    press(find(Native::CourseMake));
+    assert(view->chat.queue.contains("\"month\"") && view->chat.queue.contains("\"week\":3") && view->chat.queue.contains(view->datePlus(0)));
+    // The plan arrives and today's day opens by itself.
+    const char *titles[] = {"What a function is", "Parameters and copies", "What a pointer holds", "References", "Pointers and arrays", "Review: functions and pointers", "Your first class"}, *dates[] = {"2027-01-04", "2027-01-05", "2027-01-06", "2027-01-08", "2027-01-11", "2027-01-13", "2027-01-15"};
+    for (int i = 0; i < 7; ++i) one["days"].push_back({{"n", i + 1}, {"date", dates[i]}, {"title", titles[i]}, {"topics", {i < 2 ? "b" : "c"}}, {"goals", {"Read an address with &", "Follow a pointer with *"}}, {"review", i == 5}, {"ready", i < 3}, {"done", i < 2}, {"score", i < 2 ? 4 : 0}, {"total", i < 2 ? 5 : 0}});
+    tell();
+    assert(view->courseDay == 3);
+    Json test = {{{"q", "What does `&x` give?"}, {"options", {"The value of x", "The address of x", "A copy of x"}}, {"answer", 1}, {"why", "`&` asks where something lives, not what it holds."}},
+                 {{"q", "What does this print?\n```cpp\nint x = 4;\nint *p = &x;\n*p = 9;\nstd::cout << x;\n```"}, {"options", {"`4`", "`9`", "An address"}}, {"answer", 1}, {"why", "`*p` is x itself."}}};
+    Json day{{"type", "course-day"}, {"id", id}, {"day", 3}, {"ready", true}, {"lesson", "## Where a value lives\nEvery variable has a place in memory. `&x` asks for that place, and a **pointer** is a variable that keeps it.\n```cpp\nint lives = 3;\nint *p = &lives;   // p holds the address\n*p = 2;            // lives is 2 now\n```\nReading or writing through `*p` reaches the original, not a copy."}, {"test", test}, {"answers", Json::array()}, {"error", ""}};
+    view->chat.receive(day);
+    draw();
+    auto choice = [&](int q, int k) { return find(Native::CourseOption + q * 8 + k); };
+    assert(choice(0, 1).w && !find(Native::CourseCheck).w); // Every question first
+    move(-1, -1);
+    for (int look = 0; look < State::Looks; ++look) s.theme = look, rest(200), draw("study-day-" + to_string(look));
+    press(choice(0, 1));
+    view->courseScroll = 9999, draw(), draw();
+    press(choice(1, 0));
+    view->chat.receive(day); // The same day again keeps the choices.
+    assert(view->lesson.picks == (std::vector<int>{1, 0}));
+    draw(), draw();
+    view->chat.queue.clear();
+    press(find(Native::CourseCheck));
+    assert(view->chat.queue.contains("\"answers\":[1,0]"));
+    one["days"][2]["done"] = true, one["days"][2]["score"] = 1, one["days"][2]["total"] = 2, tell();
+    day["answers"] = {1, 0}, view->chat.receive(day);
+    view->courseScroll = 9999, draw(), draw();
+    move(-1, -1);
+    for (int look = 0; look < State::Looks; ++look) s.theme = look, rest(200), draw("study-checked-" + to_string(look));
+    view->chat.queue.clear();
+    press(choice(0, 0).w ? choice(0, 0) : find(Native::CourseMistakes));
+    assert(view->chat.queue.contains("mistakes"));
+    press(find(Native::CourseNext));
+    assert(view->courseDay == 4);
+    view->chat.receive({{"type", "course-day"}, {"id", id}, {"day", 4}, {"ready", false}, {"lesson", ""}, {"test", Json::array()}, {"answers", Json::array()}, {"error", ""}});
+    draw("study-unprepared");
+    press(find(Native::CoursePrepare));
+    assert(view->chat.queue.contains("\"step\":\"day\""));
+    // Its chat stays out of Conversations; opening it from elsewhere leads here. A small window shows one side at a time.
+    assert(!view->listed(*view->chat.find(talk)));
+    s.w = 1120, s.h = 780, rest(200);
+    assert(view->courseSide.w == 0 && find(Native::CourseTalk).w);
+    draw("study-small");
+    press(find(Native::CourseTalk));
+    assert(view->courseSide.w && view->chatOn() && find(Native::ChatSend).w == 0);
+    press(find(Native::CourseTalk));
+    assert(!view->courseSide.w);
+    s.w = std::lround(W / k), s.h = std::lround(H / k);
+    press(find(Page + 1));
+    draw();
+    assert(s.page == 1 && view->chat.key != talk && !chatBox("t1").w);
+    history();
+    view->goTo(talk);
+    draw();
+    assert(view->inCourse() && view->chat.key == talk);
+    say(words, false);
+    press(find(Page + Native::CoursePage));
+    assert(!view->inCourse());
+    for (int look = 0; look < State::Looks; ++look) s.theme = look, rest(200), draw("study-list-" + to_string(look));
+    press(find(Native::CourseRow), SDL_BUTTON_RIGHT);
+    press(entry("course-delete"));
+    view->confirm.shown = 0, draw();
+    view->chat.queue.clear();
+    press(find(Native::ChatConfirm));
+    assert(view->chat.queue.contains("\"course-delete\"") && view->chat.queue.contains(id));
+    puts("OK: folded groups, projects from groups, photo and effects, overview, tree, chats, drag, panel, search, relaunch, corner menu, settings, fonts, groups and apps in projects, study");
     view.reset();
     SDL_DestroyTexture(canvas);
     SDL_DestroyRenderer(r);

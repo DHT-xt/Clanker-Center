@@ -58,11 +58,14 @@ void lookUp() {
                 if (row.state != "active") continue;
                 add({"chat", row.title, row.section.starts_with("category:") ? row.section.substr(9) : "", row.key});
             }
-    for (int p = 0; p < (s.live ? 11 : 7); ++p)
-        if (!s.live || p != 2) add({"page", nav[p], p == 7 ? "Learning" : "", "", Page + p}); // Learning itself is only a folder.
+    for (int p = 0; p < (s.live ? 12 : 7); ++p)
+        if (!s.live || p != 2) add({"page", nav[p], p == 7 || p == 11 ? "Learning" : "", "", Page + p}); // Learning itself is only a folder.
     if (s.live)
-        for (auto *section : projectList())
-            add({"project", section->title, "", section->id});
+        for (auto &p : projects)
+            add({"project", p.title, "", p.id});
+    if (s.live)
+        for (auto &c : courses)
+            add({"study", c.title, "", c.id});
     if (s.live)
         for (auto &f : chat.details.files)
             add({"file", f.name, folderOf(f.path), f.id});
@@ -89,6 +92,8 @@ void openFound(const Found &f) {
     s.revision++;
     if (f.kind == "chat") {
         goTo(f.id);
+    } else if (f.kind == "study") {
+        openCourse(f.id);
     } else if (f.kind == "project") {
         enterProject(f.id);
     } else if (f.kind == "file") {
@@ -101,9 +106,9 @@ void openFound(const Found &f) {
             }
     } else if (f.action == ChatNew) {
         if (!inProject()) s.act(Page + 1);
-        chat.newChat(inProject() ? category(project) : "");
+        chat.newChat(inProject() ? category(nowProject()->home) : "");
     } else {
-        projectAction(f.action);
+        projectAction(f.action), courseAction(f.action);
         s.act(f.action);
     }
 }

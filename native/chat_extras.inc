@@ -125,6 +125,10 @@ int fileButtons(const string &id, const string &view, int right, int cy, Box cli
         x -= 5;
     };
     button(hitSave, FileSave, "download", "Download", "Download a copy");
+    if (inProject()) { // Under New chat, to start from there
+        const bool on = attached(id);
+        button(hitAttach, PinFile, on ? "check" : "pin", on ? "Attached" : "Attach", on ? "In this project. Click to take it out" : "Attach to this project");
+    }
     if (shows)
         button(hitPreview, FilePreview, view == "app" ? "play" : "eye", view == "app" ? "Run" : "Preview", view == "app" ? "Run it here, isolated from your files" : "Preview it here");
     return right - x;
@@ -151,6 +155,10 @@ void drawMedia(const Conversations::Media &m, Box b, Box clip) {
         if (over && !local && b.w >= 90 && b.h >= 44) { // Clicking the picture still opens it.
             hitSave.push_back(m.id);
             if (flatTool({b.x + b.w - 42, b.y + 10, 32, 32}, "download", FileSave + int(hitSave.size()) - 1, clip)) panelHint = "Download a copy";
+            if (inProject()) {
+                hitAttach.push_back(m.id);
+                if (flatTool({b.x + b.w - 80, b.y + 10, 32, 32}, "pin", PinFile + int(hitAttach.size()) - 1, clip, attached(m.id))) panelHint = "Attach to this project";
+            }
         }
         return;
     }
@@ -451,17 +459,23 @@ bool extraAction(int a) {
         closeOverlays();
     } else if (a == ChatConfirm) {
         if (SDL_GetTicks() - confirm.shown >= 350) {
-            if (confirm.act == "archive-chat") sessionDo(confirm.id, "archive", true);
+            if (confirm.act == "project") dropProject(confirm.id);
+            else if (confirm.act == "course") tellCourse("delete", {{"id", confirm.id}});
+            else if (confirm.act == "archive-chat") sessionDo(confirm.id, "archive", true);
             else if (confirm.act == "archive-group") {
                 std::vector<string> keys;
-                for (auto &row : chat.rows) if (row.section == confirm.id && listed(row)) keys.push_back(row.key);
+                for (auto &row : chat.rows) if (inSection(row, confirm.id) && listed(row)) keys.push_back(row.key);
                 chat.request({{"op", "group"}, {"action", "archive"}, {"name", category(confirm.id)}, {"keys", keys}});
             } else if (confirm.chat) {
                 if (chat.dictationKey == confirm.id)
                     cancelDictation();
                 chat.removeChat(confirm.id);
             } else
-                dropProject(confirm.id, true), chat.removeGroup(category(confirm.id));
+            {
+                if (const auto *p = projectOf(confirm.id)) // Inside a project its chats stay in the project.
+                    for (auto &row : chat.rows) if (row.section == confirm.id) chat.move(row.key, category(p->home));
+                chat.removeGroup(category(confirm.id));
+            }
             closeOverlays();
         }
     } else if (a >= ChatSteps) {

@@ -1,7 +1,7 @@
 // A private stdio adapter, not a server. Authentication and the WebSocket stay in OpenClaw's SDK.
 import {createHash, randomUUID} from 'node:crypto';
 import {constants, mkdtempSync, rmSync} from 'node:fs';
-import {copyFile, open, readFile, realpath, stat, writeFile} from 'node:fs/promises';
+import {copyFile, mkdir, open, readFile, realpath, stat, writeFile} from 'node:fs/promises';
 import {createRequire} from 'node:module';
 import {homedir, tmpdir} from 'node:os';
 import {basename, dirname, extname, isAbsolute, join, normalize, resolve, sep} from 'node:path';
@@ -10,6 +10,7 @@ import {fileURLToPath, pathToFileURL} from 'node:url';
 import {execFile, execFileSync} from 'node:child_process';
 import {promisify} from 'node:util';
 import {appHost, previewBackend, programKind} from './app.mjs';
+import {courseHost} from './course.mjs';
 import {ankiHost} from './anki.mjs';
 import {pageHost} from './page.mjs';
 import {profileHost} from './profile.mjs';
@@ -407,7 +408,7 @@ export function bridge(client, emit, files = {}) {
       const text = JSON.stringify(m);
       if (lastOut.get(m.type) === text) return;
       lastOut.set(m.type, text);
-    } else if (!/^(page-|anki-|usage|profile|connections|media|model|doc|saved|speech)/.test(m.type))
+    } else if (!/^(page-|anki-|course|pins|attach|usage|profile|connections|media|model|doc|saved|speech)/.test(m.type))
       lastOut.clear();
     emit(m);
   }
@@ -729,6 +730,7 @@ export function bridge(client, emit, files = {}) {
                                                               color: string(s.color),
                                                               child: !!s.parentSessionKey,
                                                               parent: string(s.parentSessionKey),
+                                                              category: string(s.category).trim(),
                                                               owner: s.owner?.actor ? `${s.owner.actor.type}:${s.owner.actor.identity?.id ?? s.owner.actor.id}` : '',
                                                               send: string(s.effectiveCommunication?.send) || 'always',
                                                               receive: string(s.effectiveCommunication?.receive) || 'always',
@@ -1038,11 +1040,11 @@ export function bridge(client, emit, files = {}) {
     return place(item.name, target => writeFile(target, data, {flag: 'wx'}));
   }
   // Never replaces a file that is already in Downloads.
-  async function place(name, write) {
+  async function place(name, write, folder = files.downloads()) {
     const clean = basename(name.replace(/[\x00-\x1f\\/]/g, '_')).replace(/^\.+/, '') || 'attachment';
     const ext = extname(clean), stem = clean.slice(0, clean.length - ext.length);
     for (let i = 0; i < 100; ++i) {
-      const path = join(files.downloads(), i ? `${stem} (${i})${ext}` : clean);
+      const path = join(folder, i ? `${stem} (${i})${ext}` : clean);
       try {
         await write(path);
         return path;
@@ -1092,6 +1094,38 @@ export function bridge(client, emit, files = {}) {
     const key = string(m.key), op = m.op;
     if (op.startsWith('anki-')) {
       await files.anki?.(out).command(m).catch(() => {});
+      return;
+    }
+    if (op.startsWith('course-')) { // Subjects being studied: folders on this computer, so this works offline too.
+      await files.course?.(out).command(m);
+      return;
+    }
+    if (op === 'pins') { // What is attached to the open project. The ids are valid at once; the answer says what is still there.
+      const paths = (Array.isArray(m.paths) ? m.paths : []).filter(p => typeof p === 'string' && isAbsolute(p)).slice(0, 200);
+      for (const path of paths) listed.set('local:' + path, path);
+      out({type: 'pins', items: await Promise.all(paths.map(async path => {
+        const item = await entry(path).catch(() => null);
+        return {path, lost: !item, view: item?.view ?? 'none'};
+      }))});
+      return;
+    }
+    if (op === 'attach') { // A file already on this computer is only referenced; anything else gets a copy of its own.
+      const id = string(m.id);
+      try {
+        const local = id.startsWith('local:'), name = basename(local ? listed.get(id) ?? '' : string(known.get(id)?.name));
+        if (!local && !known.has(id) || !name) throw Error('unknown');
+        let path = listed.get(id);
+        if (!local) {
+          const from = await load(id, 256 * MiB);
+          await mkdir(string(m.folder), {recursive: true, mode: 0o700});
+          path = await place(name, target => copyFile(from, target, constants.COPYFILE_EXCL), string(m.folder));
+        }
+        const item = await entry(path);
+        if (!item) throw Error('missing');
+        out({type: 'attached', id, to: string(m.to), path, name, view: item.view});
+      } catch {
+        out({type: 'attach-failed', id});
+      }
       return;
     }
     if (op.startsWith('profile') || op === 'connections') { // The person's own data works without OpenClaw too.
@@ -1513,11 +1547,12 @@ export async function main(connect = localClient) {
   const lines = createInterface({input: process.stdin, crlfDelay: Infinity});
   let client;
   const dir = mkdtempSync(join(process.env.XDG_RUNTIME_DIR || tmpdir(), 'clanker-center-'));
-  let web, desk, study;
+  let web, desk, study, course;
   process.on('exit', () => {
     web?.close();
     desk?.close();
     study?.close();
+    course?.close();
     rmSync(dir, {recursive: true, force: true, maxRetries: 12, retryDelay: 40});
   });
   for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, () => process.exit(0));
@@ -1526,6 +1561,7 @@ export async function main(connect = localClient) {
     page: out => web = pageHost(dir, out),
     app: out => desk = appHost(dir, out),
     anki: out => study ??= ankiHost(dir, out),
+    course: out => course ??= courseHost(out),
     async convert(from, to) {
       const script = join(dirname(fileURLToPath(import.meta.url)), 'to_glb.py');
       await run('blender', ['-b', '--factory-startup', '--disable-autoexec', '--python-exit-code', '3', '--python', script, '--', from, to],

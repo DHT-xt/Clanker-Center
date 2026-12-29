@@ -30,7 +30,7 @@ string studyLook;
 
 bool studying() const { return s.live && s.page == AnkiPage && !s.modal; }
 bool studyChat() const { return !study.chat.empty() && chat.key == study.chat; }
-bool chatOn() const { return s.live && !s.modal && (chatsPage() || (s.page == AnkiPage && studySide.w > 0 && studyChat())); }
+bool chatOn() const { return s.live && !s.modal && (chatsPage() || (s.page == AnkiPage && studySide.w > 0 && studyChat()) || (s.page == CoursePage && courseSide.w > 0 && courseChat())); }
 bool ownsKeys() const override { return studying(); }
 static string hex(Color c) {
     char out[8];
@@ -447,19 +447,22 @@ void studyBoard(Box b) {
     }
 }
 void studyAssistant(Box b) {
+    sideChat(b, "Study assistant", studyChat() && chat.find(study.chat), study.making || !study.prompt.empty() ? "Asking OpenClaw…" : "Ask about what you study",
+             "Choose Explain, Example sentences, Memory trick or Practice activity on the left. The card goes with the question, and you can go on talking here.");
+}
+// A conversation beside something else: the same transcript, cards and message box as on the chat pages.
+void sideChat(Box b, const string &title, bool ready, const string &empty, const string &words) {
     surface(b, 25, Glass::Smoke);
-    heading("Study assistant", b.x + 18, 116, 17);
-    const bool ready = studyChat() && chat.find(study.chat);
-    text(fit(!chat.online ? "OpenClaw is offline" : ready ? "OpenClaw  /  " + chat.model : "OpenClaw", b.w - 40, 12), b.x + 18, 139, 12, ice);
+    heading(title, b.x + 18, 116, 17);
+    text(fit(!chat.online ? "OpenClaw is offline" : ready ? agentName(chat.agent) + "  /  " + chat.model : "OpenClaw", b.w - 40, 12), b.x + 18, 139, 12, ice);
     divider(b.x + 16, 161, b.w - 32);
     const bool blank = !ready || (chat.messages.empty() && chat.submitted.empty() && !working() && !chat.waiting());
     if (blank) {
         const int mid = b.x + b.w / 2, cy = b.y + b.h / 2 - 50;
         icon("spark", mid - 15, cy - 60, 30, accent);
-        text(study.making || !study.prompt.empty() ? "Asking OpenClaw…" : "Ask about what you study", mid, cy, 16, fg, true, 2);
+        text(empty, mid, cy, 16, fg, true, 2);
         int y = cy + 28;
-        for (auto &line : wrap("Choose Explain, Example sentences, Memory trick or Practice activity on the left. The card goes with the question, and you can go on talking here.", b.w - 64, 13)) {
-            static const string words = "Choose Explain, Example sentences, Memory trick or Practice activity on the left. The card goes with the question, and you can go on talking here.";
+        for (auto &line : wrap(words, b.w - 64, 13)) {
             text(words.substr(line.start, line.end - line.start), mid, y, 13, dim, 0, 2);
             y += 20;
         }

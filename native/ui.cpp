@@ -267,9 +267,10 @@ class Native : public UI {
         }
         w = edge();
         roundButton({w + 16, 22, 40, 40}, Collapse, "panel");
-        if (inProject()) heading(fit(category(project), 176, 21, true), w + 72, 42, 21);
+        if (inProject()) heading(fit(nowProject()->title, 176, 21, true), w + 72, 42, 21);
+        else if (inCourse()) heading("Study", w + 72, 42, 21);
         else heading(nav[s.page], w + 72, 42, 23);
-        if (treeRoom && projectShown > .9f) projectTree();
+        if (treeRoom && projectShown > .9f) inCourse() ? courseTree() : projectTree();
         searchPrompt();
     }
     void row(int p, int i, Box b, bool full) {
@@ -495,6 +496,11 @@ class Native : public UI {
         hitPreview.clear();
         hitSave.clear();
         hitProjects.clear();
+        hitPins.clear();
+        hitAttach.clear();
+        hitCourses.clear();
+        hitTopics.clear();
+        hitDays.clear();
         panelHint.clear();
         modelsMoving = false;
         hoverLink.clear();
@@ -508,7 +514,7 @@ class Native : public UI {
         hitModal = s.modal;
         if (s.modal || lookPage != s.page) cornerMenu = false;
         lookPage = s.page;
-        if (s.modal || (!chatOn() && !cornerMenu && !form.open && !(s.live && s.page == ProjectsPage))) closeOverlays();
+        if (s.modal || (!chatOn() && !cornerMenu && !form.open && !(s.live && (s.page == ProjectsPage || s.page == CoursePage)))) closeOverlays();
         fragments.clear();
         if (s.live) loadPrefs();
         if (s.live && s.page == 2) { // Learning is a folder here, not a page.
@@ -537,6 +543,8 @@ class Native : public UI {
             profilePage(x, w);
         else if (s.page == SettingsPage)
             settingsPage(x, w);
+        else if (s.live && s.page == CoursePage)
+            coursePage(x, w);
         else if (s.live && s.page == ProjectsPage)
             projectsPage(x, w);
         else if (s.page)
@@ -572,7 +580,7 @@ class Native : public UI {
             SDL_SetCursor(cur);
     }
     void event(SDL_Event &e) override {
-        if (formInput(e) || menuInput(e) || pictureInput(e) || navInput(e) || questionInput(e) || studyInput(e) || usageInput(e) || profileInput(e) || projectInput(e) || arrangeInput(e) || selectionInput(e) || panelInput(e) || modelInput(e) || chatInput(e)) return;
+        if (formInput(e) || menuInput(e) || pictureInput(e) || navInput(e) || questionInput(e) || studyInput(e) || usageInput(e) || profileInput(e) || projectInput(e) || courseInput(e) || arrangeInput(e) || selectionInput(e) || panelInput(e) || modelInput(e) || chatInput(e)) return;
         if (e.type == SDL_EVENT_WINDOW_MOUSE_LEAVE) {
             mx = my = -1;
             pressed = 0;
