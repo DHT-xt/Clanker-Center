@@ -688,6 +688,7 @@ export function bridge(client, emit, files = {}) {
   let selected = '', generation = 0, online = false, writable = false, version = 0;
   let groups = {}, catalog = new Map(), current = null, timer, listTimer, issued = 0;
   const ownRuns = new Map();
+  const steers = new Map(); // Run id to chat. Messages sent into a reply being written. Each gets a run id that ends at once, without a reply of its own.
   const error = (op, key, code) => out({type: 'error', op, key, code});
   const call = (method, params, timeoutMs) => client.request(method, params, timeoutMs ? {timeoutMs} : undefined);
   let archive = false; // Whether the list also carries archived conversations
@@ -786,13 +787,16 @@ export function bridge(client, emit, files = {}) {
     if (!current.expanded || older) current.cursor = data.olderCursor || '';
     if (!older) {
       current.last = seq;
-      const recent = data.messages.slice(turn + 1).filter(m => m.role === 'assistant');
+      // A message sent during the reply does not start another one: what came before it is saved too.
+      const began = run?.startedAt ?? live?.began, first = began ? data.messages.findIndex(m => m.timestamp >= began) : -1;
+      const recent = data.messages.slice(first < 0 ? turn + 1 : Math.min(first, turn + 1)).filter(m => m.role === 'assistant');
       saved = {
         texts: recent.map(content).filter(Boolean),
         ids: new Set(recent.flatMap(m => Array.isArray(m.content) ? m.content : []).filter(p => /^(toolcall|tool_use)$/i.test(p?.type)).map(p => p.id))
       };
       if (run && !over) {
         const target = liveRun(run.runId), text = string(run.text);
+        target.began = run.startedAt;
         target.text = target.whole ? text.length > target.text.length ? text : target.text : join2(text, target.text);
         target.whole = true;
         for (const e of run.events ?? [])
@@ -805,7 +809,13 @@ export function bridge(client, emit, files = {}) {
       }
     }
     current.disabled = !!info.sendDisabledReason;
-    const active = working;
+    const active = current.active = working;
+    // Accepted, but the agent has not read them yet.
+    if (!older || reset)
+      for (const p of data.pendingInputs?.items ?? []) {
+        const id = string(p.id), text = content(p.message);
+        if (text && p.state === 'queued' && active && !messages.some(m => m.id === id)) messages.push({user: true, queued: true, text, parts: [{text}], id});
+      }
     if (!active && !older && ownRuns.get(key)?.seen) ownRuns.delete(key);
     if (!older && active) refresh(6000);
     if (own && (info.hasActiveRun || run)) own.seen = true;
@@ -1336,25 +1346,31 @@ export function bridge(client, emit, files = {}) {
           error('attach', key, 'changed');
           return;
         }
-        const request = randomUUID();
+        const request = randomUUID(), during = current.active || ownRuns.has(key);
         const result = await call('chat.send', {
           sessionKey: key,
           sessionId: current.id,
           expectedSessionId: current.id,
           message: m.text,
           deliver: false,
+          queueMode: 'steer', // Joins the reply being written, as in the Control UI. Starts one when there is none.
           ...attachments.length ? {attachments} : {},
           idempotencyKey: request
         });
         const run = string(result.runId);
-        if (run) ownRuns.set(key, {run, seen: false, at: Date.now()});
-        out({type: 'accepted', key, canStop: !!run});
+        // The first reply may have ended while this was on its way. Then it is a normal message.
+        const steered = during && (current?.active || ownRuns.has(key));
+        if (run && steered) steers.set(run, key);
+        else if (run) ownRuns.set(key, {run, seen: false, at: Date.now()});
+        out({type: 'accepted', key, canStop: ownRuns.has(key), steered});
         refresh();
         roster();
         return;
       }
       if (op === 'stop' && ownRuns.has(key)) {
-        await call('chat.abort', {sessionKey: key, runId: ownRuns.get(key).run});
+        // Without a run id, OpenClaw drops the messages still waiting first, so none of them starts a new reply.
+        const waiting = [...steers.values()].includes(key);
+        await call('chat.abort', {sessionKey: key, ...waiting ? {} : {runId: ownRuns.get(key).run}});
         refresh();
         return;
       }
@@ -1439,11 +1455,23 @@ export function bridge(client, emit, files = {}) {
         return;
       }
       const key = p.sessionKey ?? p.key;
+      if (steers.has(p.runId)) {
+        if (event === 'chat' && ['final', 'aborted', 'error'].includes(p.state) && !p.message) {
+          steers.delete(p.runId);
+          if (key === selected) refresh();
+          return;
+        }
+        if (event === 'chat' || event === 'agent') { // It got a reply of its own after all.
+          steers.delete(p.runId);
+          if (!ownRuns.has(key)) ownRuns.set(key, {run: p.runId, seen: true, at: Date.now()});
+        }
+      }
       if (event === 'chat' && ['final', 'aborted', 'error'].includes(p.state)) {
         if (ownRuns.get(key)?.run === p.runId) ownRuns.delete(key);
         if (key === selected) {
           finished = string(p.runId);
           endedAt = Date.now();
+          if (current) current.active = false;
         }
         if (key === selected) {
           out({type: 'end', key, failed: p.state === 'error'});

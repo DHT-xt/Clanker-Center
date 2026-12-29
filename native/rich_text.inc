@@ -401,6 +401,7 @@ void transcript(Box b) {
             spoken.clear();
         };
         for (auto &m : chat.messages) {
+            if (m.queued) continue; // Below the reply being written.
             auto parts = m.parts;
             if (parts.empty())
                 parts.push_back({m.body, {}, false});
@@ -417,21 +418,31 @@ void transcript(Box b) {
                 reply.push_back(std::move(p));
             }
         }
-        if (!chat.submitted.empty() || !chat.sentFiles.empty()) {
-            flush();
-            std::vector<Part> parts;
-            if (!chat.submitted.empty())
-                parts.push_back({chat.submitted, {}, false});
-            for (auto &f : chat.sentFiles)
-                parts.push_back({"", fileMedia(f), true});
-            add(chat.submitted, std::move(parts), true);
-        }
+        auto sent = [&] {
+            if (!chat.submitted.empty() || !chat.sentFiles.empty()) {
+                flush();
+                std::vector<Part> parts;
+                if (!chat.submitted.empty())
+                    parts.push_back({chat.submitted, {}, false});
+                for (auto &f : chat.sentFiles)
+                    parts.push_back({"", fileMedia(f), true});
+                add(chat.submitted, std::move(parts), true);
+            }
+        };
+        const bool during = chat.joined && chat.active;
+        if (!during) sent();
         if (!chat.live.empty()) {
             for (auto &p : chat.live)
                 reply.push_back(p);
             spoken.clear(); // Offer reading once the reply is complete.
         } else if (!chat.stream.empty())
             reply.push_back({chat.stream, {}, false});
+        for (auto &m : chat.messages)
+            if (m.queued) {
+                flush();
+                add(m.body, {{m.body, {}, false}}, true);
+            }
+        if (during) sent();
         flush();
         keepSelection();
     }

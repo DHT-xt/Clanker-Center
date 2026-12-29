@@ -50,6 +50,7 @@ struct Conversations {
         Str id, body;
         bool user;
         std::vector<Part> parts{}; // Empty means body only.
+        bool queued = false;       // Sent while a reply is being written; the agent has not read it yet.
     };
     struct File {
         Str path, name;
@@ -372,6 +373,7 @@ struct Conversations {
     std::vector<Message> messages;
     std::map<Str, Draft> drafts;
     Str key, sessionId, model, stream, notice, pending, submitted;
+    bool joined = false; // What was submitted goes into the reply being written, so it is shown below it.
     bool online = false, write = false, loading = false, creating = false, active = false, canStop = false;
     bool more = false, fetching = false, disabled = true, focused = false;
     int scroll = 0, maxScroll = 0, listScroll = 0, revision = 0;
@@ -427,7 +429,8 @@ struct Conversations {
         request({{"op", "chat-model-update"}, {"key", key}, {"id", sessionId}, {"field", field},
                  {"value", value.empty() ? Json(nullptr) : Json(value)}, {"revision", modelSettings.data.value("revision", Str{})}});
     }
-    bool sendable() const { return online && write && editable() && !active && !modelSettings.saving && !sessionId.empty(); }
+    // Also while a reply is being written: the message joins it.
+    bool sendable() const { return online && write && editable() && !modelSettings.saving && !sessionId.empty(); }
     void disconnected() {
         online = write = loading = creating = fetching = canStop = false;
         modelSettings = {};
@@ -584,6 +587,7 @@ struct Conversations {
         sentFiles = draft().files;
         pending = key;
         submitted = draft().text;
+        joined = active;
         notice.clear();
         scroll = 0;
         revision++;
@@ -593,6 +597,13 @@ struct Conversations {
         if (online && canStop) {
             request({{"op", "stop"}, {"key", key}, {"id", sessionId}});
             canStop = false;
+            // What the agent did not get to read comes back to the message box.
+            Str back;
+            for (auto &m : messages)
+                if (m.queued) back += (back.empty() ? "" : "\n") + m.body;
+            if (auto &d = draft(); !back.empty() && d.text.empty()) d.text = back, d.caret = back.size();
+            std::erase_if(messages, [](auto &m) { return m.queued; });
+            revision++;
         }
     }
     void receive(const Json &e) {
@@ -937,11 +948,14 @@ struct Conversations {
         if (type == "accepted") {
             pending.clear();
             canStop = e.at("canStop");
+            joined = e.value("steered", false);
+            if (!joined || !active) { // The reply being written stays on screen when a message joins it.
+                live.clear();
+                stream.clear();
+                since = now();
+            }
             active = true;
-            live.clear();
-            stream.clear();
             awaitRead = autoRead;
-            since = now();
             if (draft().text == submitted) {
                 for (auto &f : draft().files)
                     discard(f);
@@ -997,6 +1011,7 @@ struct Conversations {
         std::vector<Message> batch;
         for (auto &m : e.at("messages")) {
             Message msg{m.at("id"), m.at("text"), m.at("user")};
+            msg.queued = m.value("queued", false);
             if (m.contains("parts"))
                 msg.parts = readParts(m["parts"]);
             batch.push_back(std::move(msg));
@@ -1022,7 +1037,7 @@ struct Conversations {
                             [&](auto &m) {
                                 auto media = std::count_if(m.parts.begin(), m.parts.end(),
                                                            [](auto &p) { return p.isMedia; });
-                                return m.user && m.body == trimmed(submitted) && media >= int(sentFiles.size());
+                                return m.user && m.body == trimmed(submitted) && (m.queued || media >= int(sentFiles.size()));
                             })) {
                 submitted.clear();
                 sentFiles.clear();

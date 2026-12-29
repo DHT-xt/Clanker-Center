@@ -16,6 +16,7 @@ const rows = [
 ];
 const calls = [], events = [];
 let modelText = '', moveCall = null, inFlight, failDelete = false, converted = 0;
+let nextRun = 'first-run';
 const adapter = bridge(
     {
       async request(method, p) {
@@ -57,7 +58,7 @@ const adapter = bridge(
               sessionInfo: {model: 'Test'}
             };
           case 'chat.send':
-            return {runId: 'our-run'};
+            return {runId: nextRun};
           case 'sessions.patch':
             if ('category' in p) rows.find(r => r.key === p.key).category = p.category;
             return {};
@@ -175,6 +176,9 @@ assert.equal(params.sessionKey, key);
 assert.equal(params.sessionId, 'sid1');
 assert.equal(params.message, 'Olá 123\nUma linha');
 assert.ok(params.idempotencyKey);
+callbacks.onEvent({event: 'chat', payload: {sessionKey: key, state: 'final', runId: 'first-run'}});
+await settle();
+nextRun = 'our-run';
 const png = join(dir, 'tiny.PNG'), big = join(dir, 'big.txt');
 await writeFile(png, 'imagedata');
 await writeFile(big, 'x'.repeat(21));
@@ -246,6 +250,18 @@ const run = parts({role: 'assistant', content: [{type: 'text', text: 'A'}, {type
 assert.deepEqual(run, [{text: 'A'}, {tool: {id: 'k', label: 'Run command', detail: 'pwd', state: 'done'}}]);
 await command({op: 'stop', key, id: 'sid1'});
 assert.deepEqual(calls.at(-1), ['chat.abort', {sessionKey: key, runId: 'our-run'}]);
+// A message sent while the reply is being written joins it: the reply goes on and Stop still belongs to it.
+nextRun = 'joined-run';
+await command({op: 'send', key, id: 'sid1', text: 'E mais isto'});
+assert.equal(calls.findLast(([m]) => m === 'chat.send')[1].queueMode, 'steer');
+const taken = events.findLast(e => e.type === 'accepted');
+assert.deepEqual([taken.steered, taken.canStop], [true, true]);
+const ends = () => events.filter(e => e.type === 'end').length, endsBefore = ends();
+await command({op: 'stop', key, id: 'sid1'});
+assert.deepEqual(calls.at(-1), ['chat.abort', {sessionKey: key}]); // Also drops what is still waiting.
+callbacks.onEvent({event: 'chat', payload: {sessionKey: key, state: 'final', runId: 'joined-run'}});
+assert.equal(ends(), endsBefore); // Its own run ends at once and says nothing about the reply.
+nextRun = 'our-run';
 callbacks.onEvent({event: 'chat', payload: {sessionKey: key, state: 'final', runId: 'our-run'}});
 const closedAt = events.length;
 callbacks.onEvent({event: 'agent', payload: {sessionKey: key, runId: 'our-run', stream: 'tool', data: {phase: 'result', toolCallId: 'late', name: 'exec'}}});
@@ -406,7 +422,7 @@ assert.ok(events.at(-1).key.startsWith('agent:main:dashboard:'));
 callbacks.onClose();
 assert.equal(events.at(-1).type, 'offline');
 await command({op: 'send', key, id: 'sid1', text: 'No retry'});
-assert.equal(sends(), before);
+assert.equal(sends(), before + 1); // Only the one that joined a reply
 await rm(dir, {recursive: true});
 console.log(
     'OK: groups, side panel, streaming, tool steps, media, 3D paths, speech, dictation, deletion, attachments, approvals, simulated create, history filtering, stale session, UTF-8 send, no delivery, stream, exact abort, offline');

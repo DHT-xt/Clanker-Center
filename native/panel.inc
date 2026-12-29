@@ -69,7 +69,7 @@ std::vector<const Conversations::Step *> recentSteps() const {
     std::map<string, size_t> seen;
     size_t from = 0;
     for (size_t i = 0; i < chat.messages.size(); ++i)
-        if (chat.messages[i].user)
+        if (chat.messages[i].user && !chat.messages[i].queued)
             from = i + 1;
     auto add = [&](auto &parts) {
         for (auto &p : parts) if (p.isStep) {

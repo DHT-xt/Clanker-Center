@@ -485,16 +485,24 @@ void compose(Box b, int grown) {
         rect(track, ice, 2, 26);
         rect(editorThumb, ice, 2, hot ? 230 : 125);
     }
-    bool stop = chat.canStop && chat.active;
-    const bool may = stop ? chat.online : chat.sendable() && (!draft.files.empty() || draft.text.find_first_not_of(" \t\r\n") != string::npos);
+    const bool stop = chat.canStop && chat.active;
+    const bool may = chat.sendable() && (!draft.files.empty() || draft.text.find_first_not_of(" \t\r\n") != string::npos);
     const Box go = slim ? Box{b.x + b.w - 42, base + 20, 42, 40} : Box{b.x + b.w - 92, base + 20, 92, 40};
-    chatButton(go, stop ? ChatStop : ChatSend, slim ? "" : stop ? "Stop" : "Send", may, true);
-    if (slim) icon(stop ? "stop" : "arrow", go.x + 12, go.y + 11, 18, may ? ink : dim);
+    // While a reply is being written both are here: Send adds to it, Stop ends it.
+    const Box halt{go.x, base + 42, go.w, 36}, send = stop ? Box{go.x, base + 1, go.w, 36} : go;
+    chatButton(send, ChatSend, slim ? "" : "Send", may, true);
+    if (slim) icon("arrow", send.x + 12, send.y + (send.h - 18) / 2, 18, may ? ink : dim);
+    if (stop) {
+        chatButton(halt, ChatStop, slim ? "" : "Stop", chat.online);
+        if (slim) icon("stop", halt.x + 12, halt.y + 9, 18, chat.online ? fg : dim);
+    }
     string status = chat.dictation != Conversations::Quiet ? voiceStatus()
                     : !chat.notice.empty()           ? chat.notice
                     : !chat.online                 ? "Offline · draft kept in this window"
                     : !chat.pending.empty()        ? "Sending…"
                     : chat.modelSettings.saving    ? "Saving model settings…"
+                    : chat.active && (std::any_of(chat.messages.begin(), chat.messages.end(), [](auto &m) { return m.queued; }) || (chat.joined && !chat.submitted.empty()))
+                        ? "Sent · read at the next step"
                     : chat.active                  ? "OpenClaw is working…"
                     : !chat.write || (chat.disabled && !chat.waiting()) ? "Read only"
                                                    : "";

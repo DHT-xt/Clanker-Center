@@ -188,7 +188,7 @@ void pollStudy() {
                 study.making = true;
                 chat.newChat({}, "Anki study");
             }
-        } else if (studyChat() && chat.sendable()) {
+        } else if (studyChat() && chat.sendable() && !chat.active) {
             auto &d = chat.draft();
             const auto kept = d;
             d = {study.prompt, study.prompt.size(), {}};

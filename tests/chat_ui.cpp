@@ -540,6 +540,21 @@ int main(int argc, char **argv) {
         chat.receive({{"type", "stream"}, {"key", "0"}, {"text", "Resposta parcial"}});
         draw();
         assert(chat.stream == "Resposta parcial");
+        // While the reply is being written: both buttons, and a message joins without disturbing it.
+        assert(has(Native::ChatStop) && !has(Native::ChatSend));
+        chat.draft().text = "E mais isto";
+        chat.draft().caret = 11;
+        draw();
+        assert(has(Native::ChatStop) && has(Native::ChatSend));
+        clickAction(Native::ChatSend);
+        assert(chat.pending == "0" && chat.submitted == "E mais isto");
+        chat.receive({{"type", "accepted"}, {"key", "0"}, {"canStop", true}, {"steered", true}});
+        draw();
+        assert(chat.active && chat.stream == "Resposta parcial" && chat.draft().text.empty());
+        assert(view->blocks.back().user && !view->blocks[view->blocks.size() - 2].user); // Below the reply in progress
+        chat.receive({{"type", "history"}, {"key", "0"}, {"id", chat.sessionId}, {"older", false}, {"reset", false}, {"more", false}, {"model", "m"}, {"disabled", false}, {"active", true}, {"started", 1}, {"canStop", true}, {"live", {{"text", "Resposta parcial"}, {"parts", {{{"text", "Resposta parcial"}}}}}}, {"messages", {{{"id", "q1"}, {"text", "E mais isto"}, {"user", true}, {"queued", true}}}}});
+        draw();
+        assert(chat.submitted.empty() && view->blocks.back().user && view->blocks.back().source.contains("E mais isto"));
         chat.receive({{"type", "offline"}});
         assert(!chat.sendable());
         draw();
