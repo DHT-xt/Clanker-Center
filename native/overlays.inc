@@ -29,7 +29,7 @@ void askDelete(bool one) { // The chat or group whose menu is open
             return closeOverlays();
         c.title = row->title;
     } else {
-        c.title = category(c.id);
+        for (auto &v : chat.sections) if (v.id == c.id) c.title = v.title;
         c.count = std::count_if(chat.rows.begin(), chat.rows.end(), [&](auto &v) { return v.section == c.id; });
     }
     closeOverlays();
@@ -73,7 +73,7 @@ void confirmation() {
                                   : "The group is empty.";
     if (!confirm.chat && confirm.count && owned(confirm.id)) line = many(confirm.count, "chat") + (confirm.count == 1 ? " stays" : " stay") + " in the project.";
     if (store) line = confirm.chat ? "It is still working. You can restore it from Archived." : to_string(confirm.count) + (confirm.count == 1 ? " session goes" : " sessions go") + " to Archived. Working ones stay.";
-    if (confirm.act == "project") line = "Its groups and chats go back to Conversations. Files stay where they are.";
+    if (confirm.act == "project") line = "Its chats go back to Conversations, together. Files stay where they are.";
     if (confirm.act == "course") line = "The plan, lessons and results go to the wastebasket. The chat stays.";
     text(line, b.x + 26, b.y + 104, 13, dim);
     chatButton({b.x + b.w - 246, b.y + 150, 104, 38}, ChatCancel, "Cancel");

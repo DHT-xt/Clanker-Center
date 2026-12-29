@@ -161,7 +161,7 @@ struct Form {
     std::vector<Field> fields{};
     int at = 0, art = 0, scroll = 0;
     bool list = false; // The models are open
-    string model{};
+    string model{}, extra{};
     size_t caret = 0;
     Uint64 typed = 0;
 } form;
@@ -245,7 +245,7 @@ void submitForm() {
     } else if (form.kind == "me") chat.tell({{"op", "profile-name"}, {"value", value}});
     else if (form.kind == "rename" || form.kind == "icon") sessionDo(form.key, form.kind, value);
     else if (form.kind == "group-rename") {
-        if (!renameGroup(form.key, value)) return;
+        if (isSub(form.key) ? !renameSub(form.key, value) : !renameGroup(form.key, value)) return;
     }
     else if (form.kind == "project") {
         if (!saveProject()) return;
@@ -345,6 +345,10 @@ string groupLabel(const Conversations::Section &section) const { // Where it is,
     const auto *p = projectOf(section.id);
     return !p ? section.title : p->home == section.id ? p->title : p->title + " / " + section.title;
 }
+string sectionLabel(const string &id) const {
+    for (auto &v : chat.sections) if (v.id == id && (isSub(id) || id.starts_with("category:"))) return groupLabel(v);
+    return {};
+}
 std::vector<Entry> chatEntries(const Conversations::Session &row, const string &sub) {
     const bool main = row.key.ends_with(":main"), old = row.state == "archived";
     if (sub.empty()) {
@@ -375,10 +379,11 @@ std::vector<Entry> chatEntries(const Conversations::Session &row, const string &
     if (sub == "sub:group") {
         std::vector<Entry> v;
         for (auto &section : chat.sections)
-            if (section.id.starts_with("category:") && !onlyOpenClaw(section.id)) v.push_back({"group:" + category(section.id), groupLabel(section), projectOf(section.id) && projectOf(section.id)->home == section.id ? "project" : "folder"}), v.back().check = row.section == section.id;
+            if (isSub(section.id) || (section.id.starts_with("category:") && !onlyOpenClaw(section.id) && (!owned(section.id) || projectOf(section.id)->home == section.id))) v.push_back({"group:" + section.id, groupLabel(section), projectOf(section.id) && projectOf(section.id)->home == section.id ? "project" : "folder"}), v.back().check = row.section == section.id;
         v.push_back({"group-new", "New group…", "plus"});
         v.back().rule = v.size() > 1;
-        if (row.section.starts_with("category:")) v.push_back({"group:", "Remove from group", "close"});
+        if (isSub(row.section)) v.push_back({"group:" + projectOf(row.section)->home, "Remove from group", "close"}); // It stays in the project.
+        else if (row.section.starts_with("category:")) v.push_back({"group:ungrouped", owned(row.section) ? "Remove from project" : "Remove from group", "close"});
         return v;
     }
     if (sub == "sub:snooze") {
@@ -428,7 +433,7 @@ std::vector<Entry> groupEntries(const string &sub) {
     const string section = p ? p->home : menuSection;
     const Entry sort{"group-sort", "Sort by recent again", "sort"};
     const bool sorted = manual.contains(manualKey(section));
-    if (!section.starts_with("category:")) return {sort};
+    if (!section.starts_with("category:") && !isSub(section)) return {sort};
     std::vector<Entry> v;
     if (sub == "sub:add") { // Groups that are still in Conversations
         for (auto &one : chat.sections)
@@ -458,7 +463,8 @@ std::vector<Entry> groupEntries(const string &sub) {
     else v.push_back({"project", "Create a new project", "project"});
     if (int(projects.size()) > (in ? 1 : 0)) v.push_back({"sub:project", in ? "Move to another project" : "Move to a project", "project"});
     const size_t own = v.size();
-    v.insert(v.end(), {{"defaults", "New session defaults", "settings"}, {"group-rename", "Rename group", "edit"}});
+    if (!in) v.push_back({"defaults", "New session defaults", "settings"}); // Those belong to groups of OpenClaw.
+    v.push_back({"group-rename", "Rename group", "edit"});
     v[own].rule = true;
     if (!in) v.push_back({"group-new", "New group", "folder"});
     if (sorted) v.push_back(sort);
@@ -559,6 +565,7 @@ void runMenu(const string &id) {
         auto after = [&](const char *head) { return id.substr(strlen(head)); };
         if (id == "rename") return openForm({.kind = "rename", .key = key, .title = "Rename session", .note = "Leave it empty to go back to the automatic name.", .fields = {{"Name", row.title, "Automatic name"}}});
         if (id == "icon") return openForm({.kind = "icon", .key = key, .title = "Session emoji", .fields = {{"Emoji", row.icon, "Paste or type one emoji"}}});
+        if (const auto *p = projectOf(row.section); p && id == "group-new") return openForm({.kind = "project-group", .key = p->id, .title = "New group in " + p->title, .note = "This session moves into it.", .submit = "Create", .fields = {{"Name", "", "Group name"}}, .extra = key});
         if (id == "group-new") return openForm({.kind = "group-new", .key = key, .title = "New group", .note = "This session moves into it.", .submit = "Create", .fields = {{"Name", "", "Group name"}}});
         if (id == "snooze-at") {
             const std::time_t t = Conversations::now() / 1000 + 86400;
@@ -577,9 +584,9 @@ void runMenu(const string &id) {
             sessionDo(key, "unread", mark);
         } else if (id == "link") copyText(chatAddress(key), "Link copied");
         else if (id == "browser") openLink(chatAddress(key));
-        else if (id == "child" || id == "fork") sessionDo(key, id, owned(row.section) ? Json_t(category(row.section)) : Json_t()), say(id == "fork" ? "Forking…" : "Creating a child session…");
+        else if (id == "child" || id == "fork") sessionDo(key, id, owned(row.section) ? Json_t(row.category) : Json_t()), say(id == "fork" ? "Forking…" : "Creating a child session…");
         else if (id.starts_with("owner:")) sessionDo(key, "owner", after("owner:"));
-        else if (id.starts_with("group:")) chat.move(key, after("group:"));
+        else if (id.starts_with("group:")) place(key, after("group:"));
         else if (id.starts_with("snooze:")) sessionDo(key, "snooze", std::stoll(after("snooze:")));
         else if (id == "wake") sessionDo(key, "snooze", nullptr);
         else if (id == "archive") sessionDo(key, "archive", row.state != "archived");
@@ -602,7 +609,7 @@ void runMenu(const string &id) {
         return;
     }
     const auto *p = projectBy(section);
-    const string group = p ? p->home : section, name = category(group);
+    const string group = p ? p->home : section, name = isSub(group) ? subOf(group)->name : category(group);
     if (id == "group-sort") return closeOverlays(), manual.erase(manualKey(group)), savePrefs();
     if (id == "project") return openProjectForm(section);
     if (id == "project-drop") return ask("project", section, p->title);
@@ -610,7 +617,7 @@ void runMenu(const string &id) {
     if (id.starts_with("take:")) return closeOverlays(), moveGroup(id.substr(5), section), say(category(id.substr(5)) + " is in " + projectBy(section)->title + " now");
     if (id.starts_with("put:")) return closeOverlays(), moveGroup(section, id.substr(4)), say(name + " is in " + projectBy(id.substr(4))->title + " now", "open-project", {id.substr(4)});
     if (id == "project-leave") return closeOverlays(), moveGroup(section, ""), say(name + " is in Conversations now");
-    if (id == "group-rename") return openForm({.kind = "group-rename", .key = name, .title = "Rename group", .fields = {{"Name", name, "Group name"}}});
+    if (id == "group-rename") return openForm({.kind = "group-rename", .key = isSub(group) ? group : name, .title = "Rename group", .fields = {{"Name", name, "Group name"}}});
     if (id == "group-new") return openForm({.kind = "group-new", .title = "New group", .submit = "Create", .fields = {{"Name", "", "Group name"}}});
     if (id == "group-delete") return askDelete(false);
     if (id == "group-archive") return ask("archive-group", section, p ? p->title : name);
@@ -681,7 +688,7 @@ void peopleEvent(const Json_t &e) {
             say(to_string(keys.size()) + (keys.size() == 1 ? " session archived" : " sessions archived") + (lost ? ", " + to_string(lost) + " kept" : ""), "restore", keys);
             for (auto &k : keys) moveOn(k);
         } else if (action == "group-create") {
-            if (!key.empty()) chat.move(key, value);
+            if (!key.empty()) place(key, "category:" + value.get<string>());
             if (const auto *p = projectOf("category:" + value.get<string>()); !p || p->home != "category:" + value.get<string>()) say("Group created"); // The home of a project is not worth a word.
         } else if (action == "group-defaults") say("Saved for new sessions in this group");
         else if (action == "owner") say("Reassigned");

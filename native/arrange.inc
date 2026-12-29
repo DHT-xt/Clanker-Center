@@ -63,7 +63,7 @@ void aim(Box b) { // Where letting go would put it
     } else if (below || my >= at.box.y + at.box.h / 2) carry.before = after(below ? i - 1 : i), carry.line = at.box.y + at.box.h + 1;
     else carry.before = at.id, carry.line = at.box.y - 2;
     const string &from = row->section;
-    carry.valid = carry.to == from || carry.to.starts_with("category:") || (carry.to == "pinned" && !row->child) || (carry.to == "ungrouped" && from != "work" && from != "groups");
+    carry.valid = carry.to == from || carry.to.starts_with("category:") || isSub(carry.to) || (carry.to == "pinned" && !row->child) || (carry.to == "ungrouped" && from != "work" && from != "groups");
 }
 void dropCarry() {
     if (!carry.valid) return;
@@ -97,8 +97,8 @@ void dropCarry() {
     savePrefs();
     if (!moves) return;
     const string key = carry.id, to = carry.to;
-    row->section = to; // At once; the Gateway's own list follows.
-    to == "pinned" ? sessionDo(key, "pin", true) : chat.move(key, category(to));
+    if (to == "pinned") row->section = to, sessionDo(key, "pin", true);
+    else place(key, to); // At once; the Gateway's own list follows.
 }
 bool arrangeInput(SDL_Event &e) {
     if (!chatOn() || !chatsPage() || overlayOpen() || chat.view != "active") {

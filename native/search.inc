@@ -56,7 +56,7 @@ void lookUp() {
             if (!words.empty() || i < 5) {
                 auto &row = chat.rows[i];
                 if (row.state != "active") continue;
-                add({"chat", row.title, row.section.starts_with("category:") ? row.section.substr(9) : "", row.key});
+                add({"chat", row.title, sectionLabel(row.section), row.key});
             }
     for (int p = 0; p < (s.live ? 12 : 7); ++p)
         if (!s.live || p != 2) add({"page", nav[p], p == 7 || p == 11 ? "Learning" : "", "", Page + p}); // Learning itself is only a folder.

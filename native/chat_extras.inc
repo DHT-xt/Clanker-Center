@@ -472,9 +472,8 @@ bool extraAction(int a) {
                 chat.removeChat(confirm.id);
             } else
             {
-                if (const auto *p = projectOf(confirm.id)) // Inside a project its chats stay in the project.
-                    for (auto &row : chat.rows) if (row.section == confirm.id) chat.move(row.key, category(p->home));
-                chat.removeGroup(category(confirm.id));
+                if (isSub(confirm.id)) dropSub(confirm.id); // Inside a project its chats stay in the project.
+                else chat.removeGroup(category(confirm.id));
             }
             closeOverlays();
         }
@@ -521,7 +520,7 @@ bool extraAction(int a) {
             }
         }
     } else if (a >= ChatSectionNew) {
-        chat.newChat(category(pressedKey));
+        newInto(pressedKey);
     } else if (a >= ChatMenu) {
         if (a != ChatMenu + 999) {
             runMenu(pressedKey);

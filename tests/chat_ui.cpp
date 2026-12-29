@@ -292,7 +292,7 @@ int main(int argc, char **argv) {
                 if (view->menuGroups[i] == id) return clickAction(Native::ChatMenu + int(i));
             abort();
         };
-        choose("sub:group"), choose("group:Ideas");
+        choose("sub:group"), choose("group:category:Ideas");
         assert(chat.queue.find("\"category\":\"Ideas\"") != string::npos && chat.queue.find("\"key\":\"1\"") != string::npos);
         chat.queue.clear();
         // Deleting always asks first, and a fresh dialog ignores a double click.

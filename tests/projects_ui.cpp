@@ -112,12 +112,17 @@ int main(int argc, char **argv) {
     // The preferences of 0.18, where a project was a group, are still read.
     {
         view->poll();
-        Json old{{"collapsed", Json::array()}, {"projects", {{{"group", "category:Harbor"}, {"picture", ""}, {"art", 4}}}}};
+        Json old{{"collapsed", Json::array()}, {"projects", {{{"group", "category:Harbor"}, {"picture", ""}, {"art", 4}, {"groups", {"category:Clanker Center"}}}}}};
         const string path = string(argv[2]) + "workspace.json", now = [&] { auto *d = static_cast<char *>(SDL_LoadFile(path.c_str(), nullptr)); string v = d; SDL_free(d); return v; }();
         const string text = old.dump();
         SDL_SaveFile(path.c_str(), text.data(), text.size());
         launch(), rest(60);
         assert(view->projects.size() == 1 && view->projects[0].title == "Harbor" && view->projects[0].holds("category:Harbor") && view->projects[0].art == 4);
+        // Groups that 0.19 made in OpenClaw look the same at once and are joined to the project's group.
+        assert(view->projects[0].groups.size() == 1 && view->projects[0].groups[0].from == "category:Clanker Center" && view->chat.find(key("c1"))->section == view->projects[0].groups[0].id);
+        view->chat.queue.clear(), view->pollPlaces();
+        assert(view->chat.queue.contains("\"absorb\"") && view->placed[key("c1")] == view->projects[0].groups[0].id);
+        SDL_RemovePath((string(argv[2]) + "project-groups.json").c_str());
         SDL_SaveFile(path.c_str(), now.data(), now.size());
         launch(), rest(60);
         assert(view->projects.size() == 2);
@@ -206,32 +211,62 @@ int main(int argc, char **argv) {
     view->panelMode = 0;
     s.w = std::lround(W / k), s.h = std::lround(H / k);
     rest(300);
-    // Groups inside the project: a new one, with its chats under it, and one brought from Conversations.
-    view->chat.queue.clear();
+    // Groups inside the project exist only here: in OpenClaw every chat of the project stays in its one group.
+    auto gid = [&](const string &project, const string &name) { for (auto &g : view->projectBy(project)->groups) if (g.name == name) return g.id; return string{"-"}; };
+    auto names = [&](const string &project) { std::vector<string> v; for (auto &g : view->projectBy(project)->groups) v.push_back(g.name); return v; };
     draw();
+    view->chat.queue.clear();
     press(find(Native::ProjectGroupNew));
     assert(view->form.open && view->form.kind == "project-group");
-    type("Clanker Center"); // Taken, by another project
+    type("Shaders");
     press(find(Native::FormSubmit));
-    assert(view->form.open && view->form.error.contains("Clanker Center 2"));
-    view->form.fields[0].value = "Shaders";
+    draw();
+    const string shaders = gid(harbor, "Shaders");
+    assert(!view->form.open && head(shaders).w && view->chat.queue.empty());
+    press(find(Native::ProjectGroupNew));
+    type("Shaders"); // One of each name in a project
     press(find(Native::FormSubmit));
-    assert(!view->form.open && view->chat.queue.contains("\"create\"") && view->projectBy(harbor)->groups == std::vector<string>{"category:Shaders"});
-    groups.push_back({{"id", "category:Shaders"}, {"title", "Shaders"}});
-    groups.push_back({{"id", "category:Sounds"}, {"title", "Sounds"}});
-    for (auto &v : rows) if (v["title"] == "Water shader" || v["title"] == "Foam and shoreline") v["section"] = "category:Shaders";
-    rows.push_back(row("n1", "Wind loops", "category:Sounds", 70));
+    assert(view->form.open && !view->form.error.empty());
+    view->closeOverlays(), draw();
+    press(chatBox("l2"), SDL_BUTTON_RIGHT);
+    rest(60);
+    view->runMenu("sub:group"), draw();
+    assert(entry("group:" + shaders).w);
+    press(entry("group:" + shaders));
+    draw();
+    assert(view->chat.queue.empty() && chatBox("l2").x > chatBox("l1").x && chatBox("l3").x > chatBox("l2").x); // Its child goes along.
     for (auto &v : rows) if (v["title"] == "Market stalls") v["section"] = "pinned", v["category"] = "Harbor"; // Pinned stays in the project.
     list(), rest(60);
-    assert(head("category:Shaders").w && chatBox("l2").x > chatBox("l1").x && chatBox("l3").x > chatBox("l2").x && chatBox("l4").w && !head("category:Sounds").w);
+    assert(view->chat.find(key("l2"))->section == shaders && view->chat.find(key("l3"))->section == shaders && chatBox("l4").w);
+    // A new chat made in the group is created in the project's group of OpenClaw and appears here.
+    for (size_t k = 0; k < view->chat.sections.size(); ++k) if (view->chat.sections[k].id == shaders) press(find(Native::ChatSectionNew + int(k)));
+    assert(view->chat.queue.contains("\"category\":\"Harbor\"") && view->birth == shaders);
+    rows.push_back(row("l5", "Caustics", "category:Harbor", 1));
+    list(), view->chat.receive({{"type", "created"}, {"key", key("l5")}}), view->pollPlaces(), draw();
+    assert(view->chat.find(key("l5"))->section == shaders);
+    rows.erase(rows.size() - 1), view->placed.erase(key("l5")), list();
+    press(chatBox("l1")), history(), draw();
+    // A group of Conversations joins the project: its chats move into the one group, and the emptied one goes.
+    groups.push_back({{"id", "category:Sounds"}, {"title", "Sounds"}});
+    rows.push_back(row("n1", "Wind loops", "category:Sounds", 70));
+    list(), rest(60);
     press(card(harbor), SDL_BUTTON_RIGHT);
     rest(60);
     view->runMenu("sub:add"), draw();
-    assert(entry("take:category:Sounds").w && !entry("take:category:Shaders").w);
+    assert(entry("take:category:Sounds").w && !entry("take:category:Harbor").w);
     draw("project-add-group");
     press(entry("take:category:Sounds"));
     draw();
-    assert(head("category:Sounds").w && chatBox("n1").w);
+    const string sounds = gid(harbor, "Sounds");
+    assert(head(sounds).w && chatBox("n1").w);
+    view->chat.queue.clear(), view->pollPlaces();
+    assert(view->chat.queue.contains("\"absorb\"") && view->chat.queue.contains("\"name\":\"Sounds\"") && view->chat.queue.contains("\"category\":\"Harbor\""));
+    rows.back()["section"] = "category:Harbor", groups.erase(groups.size() - 1), list(), draw();
+    assert(chatBox("n1").w && view->chat.find(key("n1"))->section == sounds); // Also before the answer
+    view->absorbEvent({{"type", "absorbed"}, {"name", "Sounds"}, {"keys", {key("n1"), key("old")}}});
+    assert(view->placed[key("old")] == sounds && view->subOf(sounds)->from.empty());
+    view->chat.queue.clear(), view->pollPlaces();
+    assert(view->chat.queue.empty());
     { // Dragging changes the order of groups, and moves one to another project.
         auto mouse = [&](SDL_EventType t, float x, float y) { SDL_Event e{}; e.type = t, e.button.button = SDL_BUTTON_LEFT, e.button.x = x, e.button.y = y, view->event(e); };
         auto drag = [&](Box a, auto to) {
@@ -243,15 +278,17 @@ int main(int argc, char **argv) {
             assert(view->carry.on && view->carry.valid);
             mouse(SDL_EVENT_MOUSE_BUTTON_UP, b.x + 60, b.y + 4), draw();
         };
-        const auto &mine = view->projectBy(harbor)->groups;
-        drag(head("category:Sounds"), [&] { return head("category:Shaders"); });
-        assert(mine == (std::vector<string>{"category:Sounds", "category:Shaders"}));
-        drag(head("category:Sounds"), [&] { return card(center); });
-        assert(mine == std::vector<string>{"category:Shaders"} && view->projectBy(center)->groups == std::vector<string>{"category:Sounds"});
+        drag(head(sounds), [&] { return head(shaders); });
+        assert(names(harbor) == (std::vector<string>{"Sounds", "Shaders"}) && view->chat.queue.empty());
+        drag(head(sounds), [&] { return card(center); }); // Another project is another group in OpenClaw.
+        assert(names(harbor) == std::vector<string>{"Shaders"} && names(center) == std::vector<string>{"Sounds"});
+        assert(view->chat.queue.contains("\"place\"") && view->chat.queue.contains("\"category\":\"Clanker Center\"") && view->chat.queue.contains(key("old")));
+        rows.back()["section"] = "category:Clanker Center", list(), draw();
+        assert(view->chat.find(key("n1"))->section == sounds);
     }
-    press(head("category:Shaders"), SDL_BUTTON_RIGHT);
+    press(head(shaders), SDL_BUTTON_RIGHT);
     rest(60);
-    assert(entry("project-leave").w && entry("sub:project").w && entry("group-delete").w && !entry("project").w);
+    assert(entry("project-leave").w && entry("sub:project").w && entry("group-delete").w && !entry("project").w && !entry("defaults").w);
     draw("subgroup-menu");
     view->closeOverlays();
     draw();
@@ -351,6 +388,9 @@ int main(int argc, char **argv) {
     const string photo = view->projects[1].picture;
     s.page = 0;
     for (int look = 0; look < State::Looks; ++look) s.theme = look, rest(120), draw("home-" + to_string(look));
+    view->moveGroup(gid(center, "Sounds"), ""); // Out of the project it has to be a group of OpenClaw again.
+    assert(view->chat.queue.contains("\"create\"") && view->chat.queue.contains("\"value\":\"Sounds\""));
+    rows.back()["section"] = "category:Sounds", groups.push_back({{"id", "category:Sounds"}, {"title", "Sounds"}}), list();
     view->dropProject(center);
     s.page = 1;
     draw();

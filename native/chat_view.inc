@@ -771,7 +771,7 @@ bool chatInput(SDL_Event &e) {
         if (a >= ChatRow && a < ChatLink && chat.write)
             openMenu(target(a), e.button.x, e.button.y);
         auto group = (a >= ChatSection && a < ChatRow) || (a >= ChatSectionNew && a < ChatMedia) ? target(a) : string{};
-        if (!group.empty() && (group.starts_with("category:") ? chat.write : manual.contains(manualKey(group)))) {
+        if (!group.empty() && (group.starts_with("category:") || isSub(group) ? chat.write : manual.contains(manualKey(group)))) {
             closeOverlays();
             menuSection = group;
             menuX = e.button.x;
@@ -946,6 +946,8 @@ bool poll() override {
     pollUsage();
     pollProfile();
     pollFonts();
+    settle();
+    pollPlaces();
     pollPins();
     pollCourse();
     pollTasks();

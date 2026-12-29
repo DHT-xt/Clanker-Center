@@ -1,17 +1,20 @@
 // Projects: a place of their own, kept by this app. A project holds loose chats, groups of chats and the apps attached to it.
-// OpenClaw knows nothing of projects, only of groups. The loose chats of a project carry one group there, its home, which
-// this app never shows as a group. Everything else is in the preferences. Included in Native.
+// OpenClaw knows nothing of projects, only of groups: there, every chat of a project is in one group, its home. The groups
+// inside a project exist only here, as which chat is placed where. Included in Native.
 static constexpr int ProjectsPage = 4, ProjectArts = 6;
 struct Pin {
     string path, name, view, from{}; // From: the file or attachment it was in the chat
     bool lost = false;
 };
+struct Sub { // A group inside a project. From: a group of OpenClaw whose chats still have to join the home.
+    string id, name, from{};
+};
 struct Project {
-    string id, title, picture, home; // Empty picture: the ASCII effect. Home and groups are sections, as "category:Name".
+    string id, title, picture, home; // Empty picture: the ASCII effect. Home is a section, as "category:Name".
     int art = 0;
-    std::vector<string> groups{};
+    std::vector<Sub> groups{};
     std::vector<Pin> pins{};
-    bool holds(const string &section) const { return section == home || std::ranges::contains(groups, section); }
+    bool holds(const string &section) const { return !section.empty() && (section == home || std::any_of(groups.begin(), groups.end(), [&](auto &g) { return g.id == section || g.from == section; })); }
 };
 std::vector<Project> projects;
 string project, lastPlace;           // The project that is open; where the chats shown last belong
@@ -49,17 +52,100 @@ int asksHere(bool within) const {
     auto in = [&](auto &v) { return !courseOf(v.session) && inside(v.session) == within; };
     return std::count_if(chat.approvals.begin(), chat.approvals.end(), in) + std::count_if(chat.questions.begin(), chat.questions.end(), in);
 }
-// A pinned chat stays in its project, on top. Elsewhere Pinned is a section of its own.
-void settlePins() {
-    for (auto &row : chat.rows)
-        if (row.pinned) {
-            const string own = "category:" + row.category;
-            row.section = !row.category.empty() && owned(own) ? own : "pinned";
-        } else if (row.section == "category:Anki" && row.key == study.chat) row.section = "ungrouped"; // Only OpenClaw shows it in that group.
+// Placing chats ----------------------------------------------------------------
+std::map<string, string> placed; // Chat -> the group inside its project; empty: loose on purpose
+static bool isSub(const string &section) { return section.starts_with("sub:"); }
+const Sub *subOf(const string &section) const {
+    for (auto &p : projects) for (auto &g : p.groups) if (g.id == section) return &g;
+    return nullptr;
+}
+static string newSub() {
+    static int count = 0;
+    return "sub:" + to_string(Conversations::now()) + "-" + to_string(++count);
+}
+// Puts every chat where this app shows it. A chat made from another one starts beside it. A pinned chat stays in its
+// project, on top; elsewhere Pinned is a section of its own.
+void settle() {
+    for (auto &p : projects)
+        for (auto &g : p.groups) {
+            const auto it = std::find_if(chat.sections.begin(), chat.sections.end(), [&](auto &v) { return v.id == g.id; });
+            if (it == chat.sections.end()) chat.sections.push_back({g.id, g.name});
+            else it->title = g.name;
+        }
+    for (auto &row : chat.rows) {
+        if (row.category.empty()) {
+            if (isSub(row.section)) row.section = row.pinned ? "pinned" : "ungrouped";
+            continue;
+        }
+        const string group = "category:" + row.category;
+        if (const auto *p = projectOf(group)) {
+            string at;
+            for (auto &g : p->groups) if (g.from == group) at = g.id;
+            const auto *step = &row;
+            for (int deep = 0; at.empty() && step && step->category == row.category && deep < 8; ++deep) {
+                if (const auto it = placed.find(step->key); it != placed.end()) {
+                    at = it->second.empty() ? p->home : it->second;
+                    break;
+                }
+                step = step->parent.empty() ? nullptr : chat.find(step->parent);
+            }
+            row.section = !at.empty() && p->holds(at) ? at : p->home;
+        } else if (group == "category:Anki" && row.key == study.chat) row.section = "ungrouped"; // Only OpenClaw shows it in that group.
+        else row.section = row.pinned ? "pinned" : group;
+    }
+}
+void place(const string &key, const string &section) { // Moves one chat, in OpenClaw only when its group there changes
+    const auto row = std::find_if(chat.rows.begin(), chat.rows.end(), [&](auto &v) { return v.key == key; });
+    if (row == chat.rows.end()) return;
+    const auto *p = projectOf(section);
+    if (p) placed[key] = section == p->home ? "" : section;
+    else placed.erase(key);
+    const string want = category(p ? p->home : section);
+    if (row->category != want) chat.move(key, want);
+    row->category = want, row->section = section;
+    savePrefs();
+}
+std::vector<string> keysOf(const string &sub) const { // Also those that are not in the list now, as the archived ones
+    std::set<string> keys;
+    for (auto &row : chat.rows) if (row.section == sub) keys.insert(row.key);
+    for (auto &[key, at] : placed) if (at == sub) keys.insert(key);
+    return {keys.begin(), keys.end()};
+}
+string birth, birthFrom; // A new chat on its way into a group
+void newInto(const string &section) {
+    if (const auto *p = projectOf(section); p && isSub(section)) birth = section, birthFrom = chat.key, chat.newChat(category(p->home));
+    else chat.newChat(category(section));
+}
+Uint64 absorbAsked = 0;
+void pollPlaces() {
+    if (!birth.empty() && !chat.creating) {
+        if (chat.key != birthFrom && !chat.key.empty() && owned(birth)) placed[chat.key] = birth, chat.collapsed.erase(birth), savePrefs();
+        birth.clear();
+    }
+    if (!chat.online || !chat.write || chat.rows.empty() || (absorbAsked && SDL_GetTicks() - absorbAsked < 45000)) return;
+    for (auto &p : projects)
+        for (auto &g : p.groups)
+            if (!g.from.empty()) { // One at a time. Who was in it is written down first, so nothing depends on the answer.
+                for (auto &row : chat.rows) if ("category:" + row.category == g.from) placed[row.key] = g.id;
+                savePrefs();
+                absorbAsked = SDL_GetTicks();
+                return chat.request({{"op", "absorb"}, {"name", category(g.from)}, {"category", category(p.home)}});
+            }
+}
+void absorbEvent(const Json_t &e) {
+    if (e.at("type") != "absorbed") return; // Tried again later; until then it looks the same here.
+    absorbAsked = 0;
+    for (auto &p : projects)
+        for (auto &g : p.groups)
+            if (g.from == "category:" + e.at("name").get<string>()) {
+                for (auto &key : e.at("keys")) placed[key] = g.id;
+                g.from.clear();
+            }
+    savePrefs();
 }
 // Each page keeps its own open chat: a project never shows one from outside, nor the other way round.
 void followPlace() {
-    settlePins();
+    settle();
     if (!project.empty() && !projectBy(project)) project.clear();
     const string place = placeNow();
     if (place.empty()) return;
@@ -160,6 +246,7 @@ void dropPin(const string &path) {
     say(name + " is no longer in " + p->title);
 }
 void pinEvent(const Json_t &e) {
+    if (e.at("type").get<string>().starts_with("absorb")) return absorbEvent(e);
     if (e.at("type") == "attached") {
         auto *p = projectBy(e.at("to"));
         if (!p) return;
@@ -322,11 +409,11 @@ std::vector<Leaf> leaves() const {
         if (&p != open || chat.collapsed.contains(p.id)) continue;
         const size_t before = v.size();
         for (auto &group : p.groups) {
-            const auto at = std::find_if(chat.sections.begin(), chat.sections.end(), [&](auto &v) { return v.id == group; });
+            const auto at = std::find_if(chat.sections.begin(), chat.sections.end(), [&](auto &v) { return v.id == group.id; });
             if (at == chat.sections.end()) continue;
-            v.push_back({Leaf::Group, int(at - chat.sections.begin()), 0, 37, group, group});
-            if (!chat.collapsed.contains(group) && !moving)
-                for (auto &t : twigsOf(group)) v.push_back({Leaf::Chat, t.row, t.depth + 1, 52, chat.rows[t.row].key, group});
+            v.push_back({Leaf::Group, int(at - chat.sections.begin()), 0, 37, group.id, group.id});
+            if (!chat.collapsed.contains(group.id) && !moving)
+                for (auto &t : twigsOf(group.id)) v.push_back({Leaf::Chat, t.row, t.depth + 1, 52, chat.rows[t.row].key, group.id});
         }
         if (!moving)
             for (auto &t : twigsOf(p.home)) v.push_back({Leaf::Chat, t.row, t.depth, 52, chat.rows[t.row].key, p.home});
@@ -499,12 +586,8 @@ int projectForm(Box b, int y) { // Inside the form: a picture or one of the effe
 bool groupExists(const string &name) const {
     return std::any_of(chat.sections.begin(), chat.sections.end(), [&](auto &v) { return v.id == "category:" + name; });
 }
-// The group takes the new name at once; the Gateway's own list follows.
-bool renameGroup(const string &from, const string &name) {
-    const string old = "category:" + from, now = "category:" + name;
-    if (name == from) return true;
-    if (groupExists(name)) return form.error = "A group with that name exists already", false;
-    for (auto it = manual.begin(); it != manual.end();) { // The order chosen by hand goes along.
+void carryOver(const string &old, const string &now) { // The order chosen by hand and the fold go along to a new id.
+    for (auto it = manual.begin(); it != manual.end();) {
         const auto cut = it->first.find('\n');
         if (it->first.substr(cut + 1) != old) { ++it; continue; }
         auto node = manual.extract(it++);
@@ -512,10 +595,26 @@ bool renameGroup(const string &from, const string &name) {
         manual.insert(std::move(node));
     }
     if (chat.collapsed.erase(old)) chat.collapsed.insert(now);
+}
+bool renameSub(const string &id, const string &name) {
+    for (auto &p : projects)
+        for (auto &g : p.groups)
+            if (g.id == id) {
+                if (std::any_of(p.groups.begin(), p.groups.end(), [&](auto &v) { return v.id != id && v.name == name; })) return form.error = "This project has a group with that name", false;
+                g.name = name;
+                savePrefs();
+            }
+    return true;
+}
+// The group takes the new name at once; the Gateway's own list follows.
+bool renameGroup(const string &from, const string &name) {
+    const string old = "category:" + from, now = "category:" + name;
+    if (name == from) return true;
+    if (groupExists(name)) return form.error = "A group with that name exists already", false;
+    carryOver(old, now);
     if (owned(old)) {
         for (auto &p : projects) {
             if (p.home == old) p.home = now;
-            std::replace(p.groups.begin(), p.groups.end(), old, now);
         }
         for (auto &v : chat.sections) if (v.id == old) v.id = now, v.title = name;
         for (auto &row : chat.rows) if (row.section == old) row.section = now, row.category = name;
@@ -557,37 +656,67 @@ bool saveProject() { // From the form. False keeps it open.
     else say(title + " is in Projects now", "open-project", {id});
     return true;
 }
-void dropProject(const string &id) { // Its groups and chats stay as they are, in Conversations again.
+void dropProject(const string &id) { // Its chats are in Conversations again, in the one group they have in OpenClaw.
     const auto *p = projectBy(id);
     if (!p) return;
     const string title = p->title, picture = p->picture;
     if (picture.starts_with(s.folder + "projects/")) SDL_RemovePath(picture.c_str());
+    std::erase_if(placed, [&](auto &v) { return p->holds(v.second); });
     std::erase_if(projects, [&](auto &v) { return v.id == id; });
     if (project == id) project.clear();
     savePrefs();
     say(title + " was removed. Its chats are in Conversations");
 }
-// Moves a group into a project, or out of all of them.
+// Moves a group into a project, to another one, or out to Conversations, where it has to be a group of OpenClaw.
 void moveGroup(const string &section, const string &to, const string &before = {}) {
-    for (auto &p : projects) std::erase(p.groups, section);
-    if (auto *p = projectBy(to)) p->groups.insert(std::find(p->groups.begin(), p->groups.end(), before), section);
+    Sub group;
+    Project *from = nullptr;
+    for (auto &p : projects)
+        for (auto &g : p.groups) if (g.id == section) group = g, from = &p;
+    auto *into = projectBy(to);
+    if (from) std::erase_if(from->groups, [&](auto &g) { return g.id == section; });
+    else {
+        if (!into || !section.starts_with("category:")) return;
+        group = {newSub(), category(section), section}; // Its chats join the home as soon as OpenClaw is there.
+        carryOver(section, group.id);
+        absorbAsked = 0;
+    }
+    if (into) {
+        into->groups.insert(std::find_if(into->groups.begin(), into->groups.end(), [&](auto &g) { return g.id == before; }), group);
+        if (from && from != into && group.from.empty()) sendGroup(group.id, into->home);
+    } else {
+        string name = group.name;
+        for (int i = 2; group.from != "category:" + name && groupExists(name); ++i) name = group.name + " " + to_string(i);
+        chat.request({{"op", "group"}, {"action", "create"}, {"value", name}});
+        sendGroup(group.id, "category:" + name);
+        carryOver(group.id, "category:" + name);
+        if (!groupExists(name)) chat.sections.push_back({"category:" + name, name});
+        std::erase_if(placed, [&](auto &v) { return v.second == group.id; });
+    }
     lastPlace.clear(); // The open chat may have left this page with it.
+    savePrefs();
+}
+void sendGroup(const string &sub, const string &section) { // All its chats, to another group of OpenClaw
+    const auto keys = keysOf(sub);
+    for (auto &row : chat.rows) if (std::ranges::contains(keys, row.key)) placed[row.key] = sub, row.category = category(section);
+    if (!keys.empty()) chat.request({{"op", "place"}, {"keys", keys}, {"category", category(section)}});
+}
+void dropSub(const string &id) { // Its chats stay in the project, loose.
+    for (auto &key : keysOf(id)) placed[key] = "";
+    for (auto &p : projects) std::erase_if(p.groups, [&](auto &g) { return g.id == id; });
     savePrefs();
 }
 void newProjectGroup() { openForm({.kind = "project-group", .key = project, .title = "New group in " + nowProject()->title, .submit = "Create", .fields = {{"Name", "", "Group name"}}}); }
 bool saveProjectGroup() {
     auto *p = projectBy(form.key);
     if (!p) return true;
-    const string name = Conversations::trimmed(form.fields[0].value), section = "category:" + name;
-    if (groupExists(name)) {
-        const auto *owner = projectOf(section);
-        return form.error = owner ? "Already in " + owner->title : "Conversations has a group with that name", false;
-    }
-    p->groups.push_back(section);
-    chat.sections.push_back({section, name}); // At once; the Gateway's own list follows.
+    const string name = Conversations::trimmed(form.fields[0].value), id = newSub();
+    if (std::any_of(p->groups.begin(), p->groups.end(), [&](auto &g) { return g.name == name; })) return form.error = "This project has a group with that name", false;
+    p->groups.push_back({id, name}); // Only here: OpenClaw keeps all these chats in one group.
     chat.collapsed.erase(p->id);
+    settle();
+    if (!form.extra.empty()) place(form.extra, id);
     savePrefs();
-    chat.request({{"op", "group"}, {"action", "create"}, {"value", name}});
     return true;
 }
 // Dragging inside the tree: projects change places, groups change places or projects.
@@ -609,15 +738,15 @@ void aimTree(Box b) {
     if (!at) return;
     if (const auto *p = projectBy(at->id)) { // On a project: it goes in, first
         carry.to = p->home, carry.into = true;
-        carry.before = p->groups.empty() ? "" : p->groups.front();
+        carry.before = p->groups.empty() ? "" : p->groups.front().id;
         carry.line = at->box.y + at->box.h + 1;
     } else {
         const auto *p2 = projectOf(at->id);
         if (!p2) return;
         carry.to = p2->home;
-        const auto it = std::find(p2->groups.begin(), p2->groups.end(), at->id);
+        const auto it = std::find_if(p2->groups.begin(), p2->groups.end(), [&](auto &g) { return g.id == at->id; });
         const bool below = my >= at->box.y + at->box.h / 2;
-        carry.before = !below ? at->id : it + 1 == p2->groups.end() ? "" : *(it + 1);
+        carry.before = !below ? at->id : it == p2->groups.end() || it + 1 == p2->groups.end() ? "" : (it + 1)->id;
         carry.line = below ? at->box.y + at->box.h + 1 : at->box.y - 2;
     }
     carry.valid = true;

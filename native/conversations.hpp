@@ -635,7 +635,7 @@ struct Conversations {
             if (course) course(e);
             return;
         }
-        if (type == "pins" || type.starts_with("attach")) {
+        if (type == "pins" || type.starts_with("attach") || type.starts_with("absorb")) {
             if (pins) pins(e);
             return;
         }
@@ -674,6 +674,8 @@ struct Conversations {
                 rows.push_back({v.at("key"), v.at("title"), v.at("model"), v.at("agent"), v.at("active"),
                                 v.at("disabled"), v.at("updated"), v.at("section"), v.at("started"), v.value("unread", false), v.value("mark", Str{}),
                                 v.value("state", Str{"active"}), v.value("id", Str{}), v.value("icon", Str{}), v.value("color", Str{}), v.value("owner", Str{}), v.value("send", Str{"always"}), v.value("receive", Str{"always"}), v.value("wake", 0LL), v.value("child", false), v.value("parent", Str{}), v.value("category", Str{}), v.at("section") == "pinned"});
+            for (auto &row : rows) // Older helpers and pinned chats aside, the section says the group.
+                if (row.category.empty() && row.section.starts_with("category:")) row.category = row.section.substr(9);
             if (e.contains("limits")) {
                 imageLimit = e["limits"].at("image");
                 fileLimit = e["limits"].at("file");

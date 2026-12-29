@@ -35,16 +35,19 @@ void loadPrefs() {
     for (auto &v : get("collapsed", std::vector<string>{})) chat.collapsed.insert(v);
     savedFolds = chat.collapsed;
     for (auto &v : get("filed", std::vector<string>{})) filed.insert(v);
+    std::map<string, std::vector<string>> legacy; // Until 0.20 the groups inside a project were groups of OpenClaw.
     if (const auto it = prefs.find("projects"); it != prefs.end() && it->is_array())
         for (auto &v : *it) try {
                 const string home = v.value("home", v.value("group", string{}));
                 if (!home.starts_with("category:")) continue;
                 // Before 0.19 a project was a single group. That group becomes its home.
-                Project p{v.value("id", "project:" + home.substr(9)), v.value("title", home.substr(9)), v.value("picture", string{}), home, std::clamp(v.value("art", 0), 0, ProjectArts - 1), v.value("groups", std::vector<string>{})};
+                Project p{v.value("id", "project:" + home.substr(9)), v.value("title", home.substr(9)), v.value("picture", string{}), home, std::clamp(v.value("art", 0), 0, ProjectArts - 1)};
+                legacy[p.id] = v.value("groups", std::vector<string>{});
                 for (auto &pin : v.value("pins", Json_t::array())) p.pins.push_back({pin.at("path"), pin.at("name"), pin.at("view"), pin.value("from", "local:" + pin.at("path").get<string>())});
                 if (!projectBy(p.id)) projects.push_back(std::move(p));
             } catch (const Json_t::exception &) {
             }
+    loadPlaces(legacy);
     findGuest();
     fontPick = get("font", string{}) == fontNames[1];
     if (fontPick) useFont();
@@ -57,6 +60,37 @@ void loadPrefs() {
     study.assistant = get("assistant", true);
     study.light = get("lightCards", false);
     if (get("dueDay", 0LL) == today()) study.due = get("due", -1);
+}
+// The groups inside projects have a file of their own: a window of an older version, still open, cannot write over it.
+void loadPlaces(const std::map<string, std::vector<string>> &legacy) {
+    Json_t saved = Json_t::object();
+    if (auto *data = static_cast<char *>(SDL_LoadFile((s.folder + "project-groups.json").c_str(), nullptr))) {
+        if (auto j = Json_t::parse(data, nullptr, false); j.is_object()) saved = j;
+        SDL_free(data);
+    }
+    try {
+        if (saved.contains("placed")) placed = saved["placed"].get<std::map<string, string>>();
+        const auto known = saved.value("projects", Json_t::object());
+        for (auto &p : projects) {
+            if (known.contains(p.id)) {
+                for (auto &g : known[p.id]) p.groups.push_back({g.at("id"), g.at("name"), g.value("from", string{})});
+                continue;
+            }
+            if (const auto it = legacy.find(p.id); it != legacy.end())
+                for (auto &from : it->second)
+                    if (from.starts_with("category:")) p.groups.push_back({newSub(), from.substr(9), from}), carryOver(from, p.groups.back().id);
+        }
+    } catch (const Json_t::exception &) {
+    }
+}
+void savePlaces() {
+    Json_t all = Json_t::object();
+    for (auto &p : projects) {
+        all[p.id] = Json_t::array();
+        for (auto &g : p.groups) all[p.id].push_back({{"id", g.id}, {"name", g.name}, {"from", g.from}});
+    }
+    const string text = Json_t{{"projects", all}, {"placed", placed}}.dump(2), path = s.folder + "project-groups.json";
+    if (SDL_SaveFile((path + ".new").c_str(), text.data(), text.size())) SDL_RenamePath((path + ".new").c_str(), path.c_str());
 }
 void savePrefs() {
     if (s.folder.empty() || !prefs.is_object()) return;
@@ -72,13 +106,14 @@ void savePrefs() {
     for (auto &p : projects) {
         Json_t pins = Json_t::array();
         for (auto &v : p.pins) pins.push_back({{"path", v.path}, {"name", v.name}, {"view", v.view}, {"from", v.from}});
-        prefs["projects"].push_back({{"id", p.id}, {"title", p.title}, {"home", p.home}, {"groups", p.groups}, {"pins", pins}, {"picture", p.picture}, {"art", p.art}});
+        prefs["projects"].push_back({{"id", p.id}, {"title", p.title}, {"home", p.home}, {"pins", pins}, {"picture", p.picture}, {"art", p.art}});
     }
     prefs["studyChat"] = study.chat;
     prefs["assistant"] = study.assistant;
     prefs["lightCards"] = study.light;
     prefs["due"] = study.due;
     prefs["dueDay"] = today();
+    savePlaces();
     const string text = prefs.dump(2), path = s.folder + "workspace.json";
     if (SDL_SaveFile((path + ".new").c_str(), text.data(), text.size())) SDL_RenamePath((path + ".new").c_str(), path.c_str());
 }

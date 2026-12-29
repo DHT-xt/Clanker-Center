@@ -419,6 +419,16 @@ await command({op: 'new', category: 'Alpha'});
 assert.equal(calls.findLast(([m]) => m === 'sessions.create')[1].category, 'Alpha');
 assert.equal(events.at(-1).type, 'created');
 assert.ok(events.at(-1).key.startsWith('agent:main:dashboard:'));
+// Groups inside a project are only the app's: a group of OpenClaw is emptied into the project's, and goes when nothing is left.
+const patched = () => calls.filter(([m, p]) => m === 'sessions.patch' && p.category === 'Harbor').length;
+rows.push({key: 'agent:main:dashboard:in-group', sessionId: 'g1', agentId: 'main', category: 'Empty'});
+await command({op: 'absorb', name: 'Empty', category: 'Harbor'});
+assert.deepEqual(events.findLast(e => e.type === 'absorbed'), {type: 'absorbed', name: 'Empty', keys: ['agent:main:dashboard:in-group']});
+assert.equal(patched(), 1);
+assert.deepEqual(calls.findLast(([m]) => m === 'sessions.groups.delete')[1], {name: 'Empty'});
+await command({op: 'place', keys: ['agent:main:dashboard:in-group'], category: 'Harbor'});
+assert.equal(patched(), 2);
+rows.splice(rows.findIndex(r => r.key.endsWith('in-group')), 1);
 // Projects: a file on this computer is attached where it is, an attachment gets a copy, and a lost one is reported.
 await writeFile(join(dir, 'wave.html'), '<h1>Wave</h1>');
 await command({op: 'pins', paths: [join(dir, 'wave.html'), join(dir, 'gone.html'), 'relative.html']});

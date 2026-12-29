@@ -409,7 +409,7 @@ export function bridge(client, emit, files = {}) {
       const text = JSON.stringify(m);
       if (lastOut.get(m.type) === text) return;
       lastOut.set(m.type, text);
-    } else if (!/^(page-|anki-|course|activity|pins|attach|usage|profile|connections|media|model|doc|saved|speech)/.test(m.type))
+    } else if (!/^(page-|anki-|course|activity|pins|attach|absorb|usage|profile|connections|media|model|doc|saved|speech)/.test(m.type))
       lastOut.clear();
     emit(m);
   }
@@ -1363,6 +1363,31 @@ export function bridge(client, emit, files = {}) {
           out({type: 'agent-created', id});
         } catch (e) {
           out({type: 'menu-failed', action: 'agent-create', text: string(e.message).slice(0, 180)});
+        }
+        return;
+      }
+      if (op === 'place' || op === 'absorb') { // Groups inside a project exist only in the app: in OpenClaw their chats share one group.
+        const into = string(m.category).trim(), from = op === 'absorb' ? string(m.name).trim() : '';
+        const held = async () => [...new Set((await Promise.all([false, true].map(archived => call('sessions.list', {limit: 1000, archived})))).flatMap(l => {
+          if (l.hasMore) throw Error('more');
+          return l.sessions.filter(s => s.category === from);
+        }).map(s => s.key))];
+        try {
+          if (from === into || op === 'absorb' && !from) throw Error('same');
+          if (into) await ensureGroup(into);
+          const keys = op === 'absorb' ? await held() : (Array.isArray(m.keys) ? m.keys : []).filter(k => typeof k === 'string').slice(0, 1000);
+          let failed = 0;
+          for (const key of keys) await call('sessions.patch', {key, category: into || null}).catch(() => ++failed);
+          // The emptied group goes only when nothing at all is left in it.
+          if (op === 'absorb') {
+            if (failed || (await held()).length) throw Error('left');
+            if (groups.groups?.some(g => g.name === from)) await call('sessions.groups.delete', {name: from});
+            await list();
+            out({type: 'absorbed', name: from, keys});
+          } else await list();
+        } catch {
+          if (op === 'absorb') out({type: 'absorb-failed', name: from});
+          await list();
         }
         return;
       }
