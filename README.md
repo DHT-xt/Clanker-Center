@@ -1,5 +1,7 @@
 # Clanker Center — UI lab
 
+**Personal project, nothing is done yet. This repository is not ready for use, do not clone with you dont know what are you doing** 
+
 **A — Native UI** is the primary prototype. Run `./A-Native.sh`, or run `tools/desktop-entries.sh` once and open `A-Native.desktop`. The interface is built in C++23 with custom controls, layout, hit testing and drawing. SDL3 handles input, windows and rendering through its Vulkan backend. FreeType rasterizes the lettering. No Qt or third-party widget toolkit is involved.
 
 **B — RmlUi** is the previous flat design, kept in English for comparison. Run `./B-RmlUi.sh` or open `B-RmlUi.desktop`, written by the same script. Edit `rmlui/dashboard.rcss` and restart B to try a style change without recompiling. A small adapter uses SDL3's built-in PNG loader instead of SDL_image. RmlUi 6.3 is vendored under `vendor/` with its license (https://github.com/mikke89/RmlUi, tag 6.3).
