@@ -3,11 +3,8 @@
 ![C++23](https://img.shields.io/badge/C%2B%2B23-00599C?logo=cplusplus&logoColor=white)
 ![SDL3](https://img.shields.io/badge/SDL3-173354)
 ![Vulkan](https://img.shields.io/badge/Vulkan-A41E22?logo=vulkan&logoColor=white)
-![FreeType](https://img.shields.io/badge/FreeType-4A4A55)
 ![CMake](https://img.shields.io/badge/CMake-064F8C?logo=cmake&logoColor=white)
-![Node.js](https://img.shields.io/badge/Node.js-5FA04E?logo=nodedotjs&logoColor=white)
 ![Python](https://img.shields.io/badge/Python-3776AB?logo=python&logoColor=white)
-![OpenClaw](https://img.shields.io/badge/OpenClaw-FF4D4D)
 ![Linux](https://img.shields.io/badge/Linux-222222?logo=linux&logoColor=white)
 
 **Personal project, still in progress.** It is not ready for general use. Do not clone it unless you know what you are doing.
