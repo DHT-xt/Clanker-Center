@@ -90,7 +90,7 @@ For a stand-alone native build without RmlUi, configure with `-DBUILD_REFERENCE=
 
 ## Versions
 
-This folder is a local Git repository on `main`, with a tag for each milestone and no remote. `build/`, `previews/` and the older `snapshots/` archives are not tracked.
+This project is a Git repository on `main`, with a tag for each milestone. `build/`, `previews/` and the older `snapshots/` archives are not tracked.
 
 ## Native UI art direction — Visions test
 
