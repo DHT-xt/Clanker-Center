@@ -10,9 +10,10 @@
 ![OpenClaw](https://img.shields.io/badge/OpenClaw-FF4D4D)
 ![Linux](https://img.shields.io/badge/Linux-222222?logo=linux&logoColor=white)
 
+**Personal project, still in progress.** It is not ready for general use. Do not clone it unless you know what you are doing.
+
 A native desktop app for [OpenClaw](https://github.com/openclaw/openclaw): chats, projects, study plans, tasks and Anki in one window.
 
-> **Personal project, still in progress.** It is not ready for general use. Do not clone it unless you know what you are doing.
 
 ## Interface
 
